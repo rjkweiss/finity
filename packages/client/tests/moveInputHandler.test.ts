@@ -15,6 +15,18 @@ const arrowOn = (slotId: number, c: 'b' | 'w'): MoveAction => ({
     pieceToAdd: { type: 'arrow', color: c, fromStation: 'NW', toStation: 'N', slotId },
 });
 
+const arrowDir = (slotId: number, c: 'b' | 'w', from: StationName, to: StationName): MoveAction => ({
+    type: 'place',
+    pieceToAdd: { type: 'arrow', color: c, fromStation: from, toStation: to, slotId },
+});
+const arrowPiece = (slotId: number) => ({ type: 'arrow' as const, color: 'b' as const, fromStation: 'NW' as StationName, toStation: 'N' as StationName, slotId });
+const removeArrowAt = (slotId: number): MoveAction => ({ type: 'remove', pieceToRemove: arrowPiece(slotId) });
+const reverseArrowAt = (slotId: number): MoveAction => ({
+    type: 'replace',
+    pieceToRemove: arrowPiece(slotId),
+    pieceToAdd: { ...arrowPiece(slotId), fromStation: 'N', toStation: 'NW' },
+});
+
 function makeHandler(legal: MoveAction[], submit = vi.fn(() => true)) {
     const handler = new MoveInputHandler({ submit, getLegalMoves: () => legal });
     handler.refresh(state, color);
@@ -44,8 +56,10 @@ describe('MoveInputHandler', () => {
         expect(submit).not.toHaveBeenCalled();
     });
 
-    it('enters disambiguation when a target maps to several moves, then submits the chosen one', () => {
-        const { handler, submit } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w')]);
+    it('enters disambiguation when a target maps to several non-arrow-placement moves, then submits the chosen one', () => {
+        // Arrow PLACEMENTS on a slot are aimed, not listed (see 'aiming an arrow' below);
+        // disambiguation is what is left for e.g. remove-vs-reverse on an existing bridge.
+        const { handler, submit } = makeHandler([removeArrowAt(5), reverseArrowAt(5)]);
         const entered = handler.selectTarget({ kind: 'slot', slotId: 5 });
         expect(entered).toBe(true);
         const phase = handler.getPhase();
@@ -53,7 +67,7 @@ describe('MoveInputHandler', () => {
         if (phase.phase !== 'disambiguating') throw new Error('unreachable');
         expect(phase.options.length).toBe(2);
         expect(handler.selectOption(phase.options[1].id)).toBe(true);
-        expect(submit).toHaveBeenCalledWith(arrowOn(5, 'w'));
+        expect(submit).toHaveBeenCalledWith(reverseArrowAt(5));
         expect(handler.getPhase().phase).toBe('selecting');
     });
 
@@ -87,7 +101,7 @@ describe('MoveInputHandler', () => {
     });
 
     it('cancelSelection backs out of disambiguation', () => {
-        const { handler } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w')]);
+        const { handler } = makeHandler([removeArrowAt(5), reverseArrowAt(5)]);
         handler.selectTarget({ kind: 'slot', slotId: 5 });
         handler.cancelSelection();
         expect(handler.getPhase().phase).toBe('selecting');
@@ -99,6 +113,65 @@ describe('MoveInputHandler', () => {
         handler.refresh(state, color);
         handler.selectTarget({ kind: 'slot', slotId: 5 });
         expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+});
+
+describe('aiming an arrow', () => {
+    it('enters aiming when a slot offers several arrow placements, starting on the first colour', () => {
+        const { handler } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w')]);
+        expect(handler.selectTarget({ kind: 'slot', slotId: 5 })).toBe(true);
+        expect(handler.getPhase().phase).toBe('aiming');
+        expect(handler.aimColors()).toEqual(['b', 'w']);
+        expect(handler.aimedMove()).toEqual(arrowOn(5, 'b'));
+    });
+
+    it('setAimColor switches the colour and confirmAim submits what is aimed', () => {
+        const { handler, submit } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w')]);
+        handler.selectTarget({ kind: 'slot', slotId: 5 });
+        handler.setAimColor('w');
+        expect(handler.aimedMove()).toEqual(arrowOn(5, 'w'));
+        expect(handler.confirmAim()).toBe(true);
+        expect(submit).toHaveBeenCalledWith(arrowOn(5, 'w'));
+        expect(handler.getPhase().phase).toBe('selecting');
+    });
+
+    it('points toward the station the pointer is nearer, and ignores stations not on the slot', () => {
+        const toN = arrowDir(5, 'b', 'NW', 'N');
+        const toNW = arrowDir(5, 'b', 'N', 'NW');
+        const { handler } = makeHandler([toN, toNW]);
+        handler.selectTarget({ kind: 'slot', slotId: 5 });
+        expect(handler.aimedMove()).toBeNull(); // two directions, none chosen yet
+        handler.aimToward('N');
+        expect(handler.aimedMove()).toEqual(toN);
+        handler.aimToward('NW');
+        expect(handler.aimedMove()).toEqual(toNW);
+        handler.aimToward('NE');
+        expect(handler.aimedMove()).toEqual(toNW);
+    });
+
+    it('ignores a click on another target while aiming', () => {
+        const { handler, submit } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w'), arrowOn(9, 'b')]);
+        handler.selectTarget({ kind: 'slot', slotId: 5 });
+        expect(handler.selectTarget({ kind: 'slot', slotId: 9 })).toBe(false);
+        expect(handler.getPhase().phase).toBe('aiming');
+        expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('lists the non-arrow moves on the same slot as options while aiming', () => {
+        const { handler, submit } = makeHandler([arrowOn(5, 'b'), removeArrowAt(5)]);
+        handler.selectTarget({ kind: 'slot', slotId: 5 });
+        const phase = handler.getPhase();
+        if (phase.phase !== 'aiming') throw new Error('expected aiming');
+        expect(phase.others.length).toBe(1);
+        expect(handler.selectAimOption(phase.others[0].id)).toBe(true);
+        expect(submit).toHaveBeenCalledWith(removeArrowAt(5));
+    });
+
+    it('cancelSelection backs out of aiming', () => {
+        const { handler } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w')]);
+        handler.selectTarget({ kind: 'slot', slotId: 5 });
+        handler.cancelSelection();
+        expect(handler.getPhase().phase).toBe('selecting');
     });
 });
 
