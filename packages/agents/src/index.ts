@@ -21,3 +21,7 @@ export {
 
 export * from './ai-minimax';
 export * from './ai-judgement';
+
+export * from './rl-encoding';
+export * from './learned-policy';
+export * from './ai-learned';

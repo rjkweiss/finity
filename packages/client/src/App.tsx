@@ -14,6 +14,7 @@ import {
   LocalHumanAgent,
   WeightedRandomAgent,
   createBuiltinAgent,
+  LearnedAgent,
   type Difficulty,
   type PlayerAgent,
 } from '@finity/agents';
@@ -45,6 +46,11 @@ const ALL_COLORS: PlayerColor[] = ['cyan', 'yellow', 'red', 'purple'];
  * fallback covers environments without Worker (jsdom / headless tests).
  */
 function makeAgent(color: PlayerColor, sel: string, playerCount: number): PlayerAgent {
+  // Hard is the learned policy in 2-player games: no search, no worker (a move takes well under a ms)
+  if (sel === 'ai-hard' && playerCount === 2) {
+    return LearnedAgent.fromUrl(`${(import.meta as ImportMeta & { env: { BASE_URL: string } }).env.BASE_URL}models/hard-v1.json`, { id: `ai-hard-${color}` });
+  }
+
   const difficulty = DIFFICULTY_BY_SEL[sel];
   if (difficulty) {
     return typeof Worker !== 'undefined'

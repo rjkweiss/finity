@@ -122,7 +122,7 @@ describe('observation', () => {
 
     it('uses no heuristic: the encoder module imports no evaluation or race code', async () => {
         const { readFileSync } = await import('node:fs');
-        const src = readFileSync(new URL('./rl-encoding.ts', import.meta.url), 'utf8');
+                const src = readFileSync(new URL('../../packages/agents/src/rl-encoding.ts', import.meta.url), 'utf8');
         const imports = [...src.matchAll(/^import[^;]*from '([^']+)'/gms)].map((m) => m[0]).join('\n');
         for (const banned of ['evaluate', 'raceDistance', 'routeSummary', 'layeredPlan', 'movesToWin', 'longestSupportedPath']) {
             expect(imports.includes(banned)).toBe(false);

@@ -78,8 +78,11 @@ import {
     RandomAgent,
     WeightedRandomAgent,
     createBuiltinAgent,
+    LearnedAgent,
+    parsePolicy,
     RACE_WEIGHTS,
     type Difficulty,
+    type LearnedPolicy,
     type RaceWeights,
     type PlayerAgent,
 } from '@finity/agents';
@@ -124,7 +127,16 @@ export function deriveSeed(parent: number, ...parts: number[]): number {
 // Agent specs
 // =============================================================
 
-const KINDS = ['minimax', 'mcts', 'random', 'weighted', 'easy', 'medium', 'hard'] as const;
+const KINDS = [
+    'minimax',
+    'mcts',
+    'random',
+    'weighted',
+    'easy',
+    'medium',
+    'hard',
+    'learned'
+] as const;
 export type AgentKind = (typeof KINDS)[number];
 
 export interface AgentSpec {
@@ -138,6 +150,10 @@ export interface AgentSpec {
     rootBonuses?: number;
     /** 0 turns off minimax's killer-move and history ordering. */
     killerHistory?: number;
+    /** `learned` only: path of an exported weights file (tools/rl/python/export_policy.py). */
+    file?: string;
+    /** `learned` only: 0 plays the best move; above 0 samples. */
+    temperature?: number;
     weights: Partial<EvalWeights>;
     /** Per-agent overrides of minimax's root judgement weights (MOVE_BONUS). */
     bonus: Record<string, number>;
@@ -145,7 +161,17 @@ export interface AgentSpec {
     lmr?: number;
 }
 
-const NUMERIC_KEYS = ['timeMs', 'maxDepth', 'rolloutDepth', 'opponentWeight', 'rootBonuses', 'killerHistory', 'pvs', 'lmr'] as const;
+const NUMERIC_KEYS = [
+    'timeMs',
+    'maxDepth',
+    'rolloutDepth',
+    'opponentWeight',
+    'rootBonuses',
+    'killerHistory',
+    'pvs',
+    'lmr',
+    'temperature'
+] as const;
 
 export function parseAgentSpec(text: string): AgentSpec {
     const [kindPart, rest = ''] = text.split(':', 2);
@@ -165,6 +191,11 @@ export function parseAgentSpec(text: string): AgentSpec {
 
         if (key === 'label') {
             spec.label = raw;
+            continue;
+        }
+
+        if (key === 'file') {
+            spec.file = raw;
             continue;
         }
 
@@ -195,6 +226,19 @@ export function parseAgentSpec(text: string): AgentSpec {
     }
 
     return spec;
+}
+
+/** Parsed weights files, so a 100-game match reads each file once,
+ * not once per game.
+ */
+const policyCache = new Map<string, LearnedPolicy>();
+function loadPolicy(file: string): LearnedPolicy {
+    let policy = policyCache.get(file);
+    if (!policy) {
+        policy = parsePolicy(JSON.parse(readFileSync(file, 'utf8')));
+        policyCache.set(file, policy);
+    }
+    return policy;
 }
 
 export function buildAgent(
@@ -237,6 +281,15 @@ export function buildAgent(
             return new RandomAgent({ id, label: spec.label, rng: mulberry32(seed) });
         case 'weighted':
             return new WeightedRandomAgent({ id, label: spec.label, rng: mulberry32(seed) });
+        case 'learned':
+            if (!spec.file) throw new Error('"learned" needs file=<weights.json>, for example learned:file=packages/client/public/models/hard-v1.json');
+            return new LearnedAgent({
+                id,
+                label: spec.label,
+                policy: loadPolicy(spec.file),
+                temperature: spec.temperature,
+                rng: mulberry32(seed),
+            });
         default:
             if (Object.keys(spec.weights).length || spec.timeMs || spec.maxDepth) {
                 throw new Error(
@@ -672,22 +725,22 @@ function parseCli(argv: string[]): Cli {
 }
 
 const USAGE = `Usage:
-  npx tsx tools/selfplay/selfplay.ts --a <spec> --b <spec> [options]
-  npx tsx tools/selfplay/selfplay.ts --summarize <file.jsonl> [more files...]
+    npx tsx tools/selfplay/selfplay.ts --a <spec> --b <spec> [options]
+    npx tsx tools/selfplay/selfplay.ts --summarize <file.jsonl> [more files...]
 
 Options:
-  --games N        games to play, rounded up to an even number (default 20)
-  --seed S         master seed for patterns and agents (default 1)
-  --max-moves N    move cap per game (default 300)
-  --repetition N   void a game when a position occurs N times (default 3; 0 = off)
-  --out FILE       append one JSON line per game
-  --records DIR    also write each game's GameRecord JSON
-  --shard i/n      play only pairs where pair % n == i (run n processes in parallel)
+    --games N        games to play, rounded up to an even number (default 20)
+    --seed S         master seed for patterns and agents (default 1)
+    --max-moves N    move cap per game (default 300)
+    --repetition N   void a game when a position occurs N times (default 3; 0 = off)
+    --out FILE       append one JSON line per game
+    --records DIR    also write each game's GameRecord JSON
+    --shard i/n      play only pairs where pair % n == i (run n processes in parallel)
 
 Spec:  kind[:key=value,...]
-  kinds  minimax | mcts | random | weighted | easy | medium | hard
-  keys   label, timeMs (number or inf), maxDepth, rolloutDepth, opponentWeight,
-         rootBonuses (0 or 1), killerHistory (0 or 1), w.<weight>, b.<bonus>`;
+    kinds  minimax | mcts | random | weighted | easy | medium | hard | learned
+    keys   label, file (learned: weights path), temperature (learned), timeMs (number or inf), maxDepth, rolloutDepth, opponentWeight,
+        rootBonuses (0 or 1), killerHistory (0 or 1), w.<weight>, b.<bonus>`;
 
 async function main(): Promise<void> {
     const cli = parseCli(process.argv.slice(2));
