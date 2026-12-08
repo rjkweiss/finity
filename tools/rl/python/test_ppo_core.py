@@ -151,6 +151,22 @@ def test_episode_log_tracks_per_environment_returns_and_lengths():
     ) == 0   # counters restarted after a finish
 
 
+def test_episode_log_keeps_the_shaping_part_of_the_return_apart():
+    log = EpisodeLog(n_envs=1, window=10)
+    log.step(np.array([0.2]), np.array([False]), [{"shaping": 0.2}])
+    log.step(
+        np.array([-1.3]),
+        np.array([True]),
+        [{**info("loss"), "shaping": -0.3}],
+    )
+    (rec,) = log.recent
+    assert abs(rec.episode_return - (-1.1)) < 1e-9
+    assert abs(rec.shaping_return - (-0.1)) < 1e-9
+    assert abs(log.summary()["mean_shaping_return"] - (-0.1)) < 1e-9
+    log.step(np.array([0.0]), np.array([True]), [info("draw")])
+    assert log.recent[-1].shaping_return == 0.0
+
+
 def test_explained_variance_and_interval():
     y = np.array([1.0, 2.0, 3.0, 4.0])
     assert explained_variance(y, y) == 1.0

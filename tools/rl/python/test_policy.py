@@ -6,12 +6,14 @@ Tests for policy.py and the PPO update (PyTorch)
 FINITY_TEST_DEVICE=cpu runs them on the CPU instead of MPS.
 """
 import os
+import tempfile
+from pathlib import Path
 
 import numpy as np
 import torch
 from policy import MaskedActorCritic, pick_device
 from ppo_core import RolloutBuffer, compute_gae
-from train_ppo import PPOConfig, make_act_fn, ppo_update
+from train_ppo import PPOConfig, load_init, make_act_fn, ppo_update
 
 DEVICE = pick_device(os.environ.get("FINITY_TEST_DEVICE", "mps"))
 OBS, ACT = 431, 448
@@ -143,6 +145,53 @@ def test_ppo_update_moves_the_weights_and_stays_finite():
         for b, p in zip(before, model.parameters())
     )
     assert stats["approx_kl"] < 0.5 and 0.0 <= stats["clipfrac"] <= 1.0
+
+
+def save_checkpoint(
+    path, net, hidden, name="src-run", obs_dim=OBS, action_count=ACT
+):
+    checkpoint = {
+        "model": net.state_dict(),
+        "obs_dim": obs_dim,
+        "action_count": action_count,
+        "iteration": 7,
+        "env_steps": 7168,
+        "config": {"hidden": hidden, "name": name},
+    }
+    torch.save(checkpoint, path)
+
+
+def test_load_init_copies_the_weights_and_reports_where_they_came_from():
+    torch.manual_seed(1)
+    source = MaskedActorCritic(OBS, ACT, hidden=32)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "c.pt"
+        save_checkpoint(path, source, 32)
+        torch.manual_seed(2)
+        target = MaskedActorCritic(OBS, ACT, hidden=32)
+        assert not torch.equal(source.actor[0].weight, target.actor[0].weight)
+        meta = load_init(target, str(path), OBS, ACT, 32)
+        assert all(
+            torch.equal(a, b)
+            for a, b in zip(source.parameters(), target.parameters())
+        )
+        assert (
+            meta["run"], meta["iteration"], meta["env_steps"]
+        ) == ("src-run", 7, 7168)
+
+
+def test_load_init_refuses_a_checkpoint_for_a_different_layout_or_size():
+    source = MaskedActorCritic(OBS, ACT, hidden=32)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "c.pt"
+        save_checkpoint(path, source, 32)
+        for args in ((OBS + 1, ACT, 32), (OBS, ACT - 1, 32), (OBS, ACT, 64)):
+            try:
+                model = MaskedActorCritic(args[0], args[1], hidden=args[2])
+                load_init(model, str(path), *args)
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted {args}")
 
 
 if __name__ == "__main__":

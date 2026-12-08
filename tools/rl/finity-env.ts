@@ -84,6 +84,11 @@ export interface EnvConfig {
     opponents?: Array<{ kind: OpponentKind; weight?: number }>;
     shaping?: ShapingFn;
     /**
+     * Reward for a drawn game (forced draw), from -1 to 1; default 0. -1 scores a draw like a loss, so a
+     * learner that cannot win yet gains nothing by stalling (the trap three runs fell into).
+     */
+    drawReward?: number;
+    /**
      * Replace how opponents are built (default: the built-in agents). Tests use
      * it to inject a misbehaving agent; self-play against past snapshots of the
      * learner will use it too.
@@ -110,6 +115,8 @@ export interface StepInfo {
     plies: number;
     /** Wall-clock ms the opponent spent thinking during this call. */
     opponentMs: number;
+    /** The shaping bonus included in this call's reward (0 without shaping), so a learner can log it apart. */
+    shaping: number;
     outcome: Outcome | null;
     /** Engine end reason, 'move_cap', or 'no_legal_moves'; null while playing. */
     endReason: string | null;
@@ -194,6 +201,9 @@ export class FinityEnv {
     private anomaly: string | null = null;
 
     constructor(config: EnvConfig = {}) {
+        if (config.drawReward !== undefined && !(Number.isFinite(config.drawReward) && config.drawReward >= -1 && config.drawReward <= 1)) {
+            throw new Error(`drawReward must be a number from -1 to 1, got ${config.drawReward}`);
+        }
         this.config = config;
         this.maxMoves = config.maxMoves ?? 300;
         this.pool = config.opponents?.length ? config.opponents : [{ kind: 'easy' }];
@@ -262,8 +272,9 @@ export class FinityEnv {
         this.done = terminated || truncated;
 
         const outcome = this.outcome();
-        let reward = outcome === 'win' ? 1 : outcome === 'loss' ? -1 : 0;
-        if (this.config.shaping) reward += this.config.shaping(prev, this.state, this.me);
+        const bonus = this.config.shaping ? this.config.shaping(prev, this.state, this.me) : 0;
+        const terminal = outcome === 'win' ? 1 : outcome === 'loss' ? -1 : outcome === 'draw' ? (this.config.drawReward ?? 0) : 0;
+        const reward = terminal + bonus;
 
         return {
             obs: this.observe(),
@@ -271,7 +282,7 @@ export class FinityEnv {
             reward,
             terminated,
             truncated,
-            info: this.info(opponentMs),
+            info: this.info(opponentMs, bonus),
         };
     }
 
@@ -343,7 +354,7 @@ export class FinityEnv {
         return encodeObservation(this.state, this.me, this.layout, { maxMoves: this.maxMoves });
     }
 
-    private info(opponentMs: number): StepInfo {
+    private info(opponentMs: number, shaping=0): StepInfo {
         const s = this.state;
         return {
             seed: this.seed,
@@ -351,6 +362,7 @@ export class FinityEnv {
             opponent: this.oppKind,
             plies: s.moveHistory.length,
             opponentMs,
+            shaping,
             outcome: this.outcome(),
             endReason: this.anomaly ?? (s.playStatus === 'over' ? (s.endReason ?? null) : this.cut() ? 'move_cap' : null),
         };

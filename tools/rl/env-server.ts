@@ -28,6 +28,7 @@
 import { createInterface } from 'node:readline';
 import { EpisodeFinishedError, FinityEnv, IllegalActionError, OPPONENT_KINDS, type EnvConfig, type OpponentKind } from './finity-env';
 import { describeObservation } from './rl-encoding';
+import { SHAPING_VARIANTS, createShaping } from './race-shaping';
 import type { PlayerColor } from '@finity/engine';
 
 const PROTOCOL = 1;
@@ -44,6 +45,7 @@ const spec = () => ({
     protocol: PROTOCOL,
     ...describeObservation(env.layout),
     opponents: OPPONENT_KINDS,
+    shapingVariants: SHAPING_VARIANTS,
     maxMoves: env.maxMoves,
 });
 
@@ -69,6 +71,20 @@ function parseConfig(raw: unknown): EnvConfig {
             if (o.weight !== undefined && !(typeof o.weight === 'number' && o.weight > 0)) throw new BadRequest('opponent weight must be > 0');
             return { kind: o.kind as OpponentKind, ...(o.weight !== undefined ? { weight: o.weight } : {}) };
         });
+    }
+    if (c.drawReward !== undefined) {
+        if (typeof c.drawReward !== 'number' || !(c.drawReward >= -1 && c.drawReward <= 1)) {
+            throw new BadRequest('drawReward must be a number from -1 to 1');
+        }
+        out.drawReward = c.drawReward;
+    }
+
+    if (c.shaping !== undefined) {
+        try {
+            out.shaping = createShaping(c.shaping);
+        } catch (err) {
+            throw new BadRequest(err instanceof Error ? err.message : String(err));
+        }
     }
     return out;
 }

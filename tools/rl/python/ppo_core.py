@@ -106,6 +106,7 @@ class EpisodeRecord:
     plies: int              # moves by both sides
     learner_steps: int      # decisions the learner made
     episode_return: float   # sum of rewards the learner received (inc shaping)
+    shaping_return: float   # the part of return that came from reward shaping
     opponent: str
     seat: str
 
@@ -119,6 +120,7 @@ class EpisodeLog:
     def __init__(self, n_envs: int, window: int = 200):
         self._ret = np.zeros(n_envs, dtype=np.float64)
         self._len = np.zeros(n_envs, dtype=np.int64)
+        self._shape = np.zeros(n_envs, dtype=np.float64)
         self.recent: deque[EpisodeRecord] = deque(maxlen=window)
         self.total = 0
 
@@ -133,6 +135,7 @@ class EpisodeLog:
         """
         self._ret += rewards
         self._len += 1
+        self._shape += np.array([info.get("shaping", 0.0) for info in infos])
         finished = 0
         for i in np.flatnonzero(done):
             info = infos[i]
@@ -142,11 +145,13 @@ class EpisodeLog:
                 plies=int(info["plies"]),
                 learner_steps=int(self._len[i]),
                 episode_return=float(self._ret[i]),
+                shaping_return=float(self._shape[i]),
                 opponent=str(info["opponent"]),
                 seat=str(info["seat"]),
             ))
             self._ret[i] = 0.0
             self._len[i] = 0
+            self._shape[i] = 0.0
             finished += 1
         self.total += finished
         return finished
@@ -170,6 +175,8 @@ class EpisodeLog:
                 np.mean([r.learner_steps for r in self.recent])),
             "mean_return": float(
                 np.mean([r.episode_return for r in self.recent])),
+            "mean_shaping_return": float(
+                np.mean([r.shaping_return for r in self.recent])),
         }
 
 

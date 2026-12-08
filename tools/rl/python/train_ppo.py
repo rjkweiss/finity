@@ -43,6 +43,7 @@ from torch import nn
 from vec_env import FinityVecEnv
 
 OPPONENTS = ("random", "weighted", "easy", "medium")
+SHAPING = ("none", "full", "race-urgency", "own")
 
 
 @dataclass
@@ -54,6 +55,10 @@ class PPOConfig:
     # training pool, sampled once per episode
     opponents: list = field(default_factory=lambda: ["easy"])
     max_moves: int = 300
+    init_from: str = ""                 # continue from a checkpoint's network
+    shaping: str = "none"               # heuristic switch H1
+    shaping_scale: float = 100.0        # divides Medium's race score
+    draw_reward: float = 0.0            # reward for a drawn game
     n_envs: int = 8                     # Node processes
     n_steps: int = 128                  # decisions per env per iteration
     total_steps: int = 1_000_000        # learner decisions in total
@@ -84,6 +89,10 @@ class PPOConfig:
             if kind not in OPPONENTS:
                 raise ValueError(
                     f"unknown opponent {kind!r}; choose from {OPPONENTS}")
+        if self.shaping not in SHAPING:
+            raise ValueError(f"shaping must be one of {SHAPING}")
+        if self.shaping_scale <= 0:
+            raise ValueError("shaping_scale must be above 0")
         batch = self.n_envs * self.n_steps
         if batch % self.minibatches:
             raise ValueError(
@@ -96,14 +105,16 @@ class PPOConfig:
                 f"total_steps {self.total_steps} is smaller than one "
                 f"iteration ({batch})"
             )
+        if not -1.0 <= self.draw_reward <= 1.0:
+            raise ValueError("draw_reward must be from -1 to 1")
 
 
 METRIC_FIELDS = [
     "iteration", "env_steps", "episodes_total", "seconds", "steps_per_s",
     "rollout_s", "update_s", "lr", "episodes_window", "win_rate", "loss_rate",
     "draw_rate", "repetition_rate", "capped_rate", "mean_learner_steps",
-    "mean_return", "policy_loss", "value_loss", "entropy", "approx_kl",
-    "clipfrac", "explained_var", "device",
+    "mean_return", "mean_shaping_return", "policy_loss", "value_loss",
+    "entropy", "approx_kl", "clipfrac", "explained_var", "device",
 ]
 EVAL_FIELDS = [
     "iteration", "env_steps", "seconds", "opponent", "pairs", "games", "wins",
@@ -202,6 +213,39 @@ def ppo_update(
     }
 
 
+def load_init(
+    model, path: str, obs_dim: int, action_count: int, hidden: int
+) -> dict:
+    """
+    Copy a checkpoint's network weights into `model`;
+    returns what the checkpoint says about itself.
+
+    Only the network is taken, not the optimizer or the step counters:
+    a continued run starts its own learning-rate schedule and counts its own
+    steps. Refuses a checkpoint trained on a different board encoding or
+    network size, since its weights would mean something else.
+    """
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    if ckpt["obs_dim"] != obs_dim or ckpt["action_count"] != action_count:
+        raise ValueError(
+            f"{path} was trained with {ckpt['obs_dim']} inputs and "
+            f"{ckpt['action_count']} actions; this environment has "
+            f"{obs_dim} and {action_count}"
+        )
+    if ckpt["config"]["hidden"] != hidden:
+        raise ValueError(
+            f"{path} has hidden size {ckpt['config']['hidden']}; this "
+            f"run asks for {hidden} (pass --hidden)"
+        )
+    model.load_state_dict(ckpt["model"])
+    return {
+        "path": path,
+        "run": ckpt["config"]["name"],
+        "iteration": ckpt["iteration"],
+        "env_steps": ckpt["env_steps"]
+    }
+
+
 def make_act_fn(model, device):
     """
     Greedy policy for evaluation: numpy in, numpy out.
@@ -233,13 +277,25 @@ def train(cfg: PPOConfig) -> Path:
     device = pick_device(cfg.device)
     print(
         f"[train] {cfg.name}: device={device}, {cfg.n_envs} envs "
-        f"x {cfg.n_steps} steps, opponents={cfg.opponents}"
+        f"x {cfg.n_steps} steps, opponents={cfg.opponents}, "
+        f"shaping={cfg.shaping}"
     )
 
     env_config = {
         "opponents": [{"kind": k} for k in cfg.opponents],
         "maxMoves": cfg.max_moves
     }
+    if cfg.draw_reward != 0.0:
+        env_config["drawReward"] = cfg.draw_reward
+    if cfg.shaping != "none":
+        # gamma is the learner's own, so the bonus gamma * phi (next) -
+        # phi(prev) matches the  discount it learns with
+        env_config["shaping"] = {
+            "kind": "race",
+            "variant": cfg.shaping,
+            "scale": cfg.shaping_scale,
+            "gamma": cfg.gamma
+        }
     env = FinityVecEnv(
         cfg.n_envs,
         cfg.env_cmd,
@@ -258,7 +314,24 @@ def train(cfg: PPOConfig) -> Path:
 
     try:
         model = MaskedActorCritic(
-            env.obs_dim, env.action_count, cfg.hidden).to(device)
+            env.obs_dim, env.action_count, cfg.hidden
+        ).to(device)
+        if cfg.init_from:
+            init = load_init(
+                model,
+                cfg.init_from,
+                env.obs_dim,
+                env.action_count,
+                cfg.hidden
+            )
+            record = json.loads((run_dir / "config.json").read_text())
+            record["init"] = init
+            (run_dir / "config.json").write_text(json.dumps(record, indent=2))
+            print(
+                f"[train] continuing from {init['run']} iteration  "
+                f"{init['iteration']} ({init['env_steps']:,} steps): "
+                f"{init['path']}"
+            )
         optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
         buf = RolloutBuffer(
             cfg.n_steps, cfg.n_envs, env.obs_dim, env.action_count)
@@ -389,8 +462,9 @@ def train(cfg: PPOConfig) -> Path:
                     f"({row['steps_per_s']}/s, rollout {rollout_s:.1f}s, "
                     f"update {update_s:.1f}s) win {row.get('win_rate', 0):.2f}"
                     f" loss {row.get('loss_rate', 0):.2f} draw "
-                    f"{row.get('draw_rate', 0):.2f} ent {stats['entropy']:.2f}"
-                    f" kl {stats['approx_kl']:.4f}"
+                    f"{row.get('draw_rate', 0):.2f} shape "
+                    f" {row.get('mean_shaping_return', 0):+.2f} "
+                    f"ent {stats['entropy']:.2f} kl {stats['approx_kl']:.4f}"
                 )
 
             if cfg.checkpoint_every and iteration % cfg.checkpoint_every == 0:
