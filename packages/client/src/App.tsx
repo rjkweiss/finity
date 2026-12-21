@@ -34,6 +34,7 @@ const TURN_DELAY_MS = 600;
 const DIFFICULTY_BY_SEL: Record<string, Difficulty> = {
   'ai-easy': 'easy',
   'ai-medium': 'medium',
+  'ai-competitive': 'competitive',
   'ai-hard': 'hard',
 };
 
@@ -41,8 +42,8 @@ const ALL_COLORS: PlayerColor[] = ['cyan', 'yellow', 'red', 'purple'];
 
 /**
  * Map a PlayerPanel dropdown value to a concrete agent.
- * Search AIs (easy/medium; hard is coming soon and builds on medium) run in a Web Worker; 2-player -> minimax,
- * 3-4 -> MCTS is decided inside the worker by createBuiltinAgent. The on-thread
+ * Search AIs run in a Web Worker. Competitive is available only at two seats.
+ * For other levels the factory selects two-player minimax or 3–4 player MCTS.
  * fallback covers environments without Worker (jsdom / headless tests).
  */
 function makeAgent(color: PlayerColor, sel: string, playerCount: number): PlayerAgent {
@@ -80,13 +81,24 @@ export default function App() {
     purple: 'human-loc',
   });
 
+  // Keep the saved two-player choice and display the same seat the orchestrator uses.
+  const activeSelections = useMemo(() => {
+    const active: Record<string, string> = {};
+    for (const color of config.playerColors) {
+      const requested = agentSel[color] ?? 'human-loc';
+      active[color] = requested === 'ai-competitive' && config.playerColors.length !== 2
+        ? 'human-loc' : requested;
+    }
+    return active;
+  }, [config, agentSel]);
+
   const agents = useMemo(() => {
     const map: AgentMap = {};
     for (const c of config.playerColors) {
-      map[c] = makeAgent(c, agentSel[c] ?? 'human-loc', config.playerColors.length);
+      map[c] = makeAgent(c, activeSelections[c], config.playerColors.length);
     }
     return map;
-  }, [config, agentSel]);
+  }, [config, activeSelections]);
 
   // const pattern = generatePathPattern();
 
@@ -154,6 +166,7 @@ export default function App() {
         {activeView === 'play' && (
           <PlayView
             orchestrator={orch}
+            agentSelections={activeSelections}
             onAgentChange={(color, sel) =>
               setAgentSel((prev) => ({ ...prev, [color]: sel }))
             }

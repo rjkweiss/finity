@@ -35,6 +35,7 @@ export interface PlayViewProps {
   agents?: AgentMap;
   pathPattern?: ArrowColor[];
   viewIndex?: ViewIndex;
+  agentSelections?: Readonly<Record<string, string>>;
   onAgentChange?: (color: PlayerColor, sel: string) => void;
   /** Show an earlier position (null = live). App owns the view so the Header can drive it. */
   onViewIndexChange?: (view: ViewIndex) => void;
@@ -67,7 +68,7 @@ const MOVE_TYPE_LABEL: Record<string, string> = {
 
 const MSG_DISMISS_MS = 2600;
 
-export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex, onAgentChange, onViewIndexChange }: PlayViewProps) {
+export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex, agentSelections, onAgentChange, onViewIndexChange }: PlayViewProps) {
   const orch = useMemo(() => {
     if (orchestrator) return orchestrator;
     if (!config || !agents) throw new Error('PlayView needs either an orchestrator or config+agents');
@@ -237,6 +238,8 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
     <PlayerPanel
       key={color}
       color={color}
+      playerCount={colors.length}
+      selectedAgent={agentSelections?.[color]}
       isTurn={!isOver && color === currentColor}
       winners={state.winners}
       moveType={moveTypeBySeat[color] ?? 'select'}

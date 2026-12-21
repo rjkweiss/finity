@@ -4,8 +4,8 @@
 //   createBuiltinAgent('medium', 2) -> MinimaxAgent, two moves deep, all checks
 //   createBuiltinAgent('medium', 3) -> MCTSAgent (3-4 player: sampling)
 //
-// There is one 2-player search agent (the race minimax in ai-minimax.ts);
-// difficulty only changes how far ahead it looks and which checks it runs.
+// Easy and Medium keep the race minimax in ai-minimax.ts.
+// Competitive is an independent, two-player-only search.
 // Measured (8-game paired matches): Medium beat Easy 5-0 with 3 unfinished;
 // Easy beat the previous Easy 8-0. Deeper than 2 plies was not stronger in
 // agent-vs-agent play, so Medium searches exactly 2.
@@ -19,10 +19,11 @@
 
 import type { PlayerAgent } from './interface';
 import { MinimaxAgent } from './ai-minimax';
+import { CompetitiveMinimaxAgent } from './competitive/agent';
 import { MCTSAgent } from './ai-mcts';
 import { seededRng } from './ai-common';
 
-export type Difficulty = 'easy' | 'medium' | 'hard';
+export type Difficulty = 'easy' | 'medium' | 'hard' | 'competitive';
 
 interface Budget {
     /** Minimax search depth: easy looks one move ahead. */
@@ -38,7 +39,7 @@ interface Budget {
     rolloutDepth: number;
 }
 
-const BUDGETS: Record<Difficulty, Budget> = {
+const BUDGETS: Record<Exclude<Difficulty, 'competitive'>, Budget> = {
     easy: { maxDepth: 1, minDepth: 1, threatCheck: false, opening: false, timeMs: 300, rolloutDepth: 4 },
     medium: { maxDepth: 2, minDepth: 2, threatCheck: true, opening: true, timeMs: 1000, rolloutDepth: 6 },
     // reserved for the learned agent; not used until it exists
@@ -56,6 +57,10 @@ export function createBuiltinAgent(
     playerCount: number,
     seed?: number,
 ): PlayerAgent {
+    if (difficulty === 'competitive') {
+        if (playerCount !== 2) throw new RangeError('Competitive minimax requires two players');
+        return new CompetitiveMinimaxAgent();
+    }
     // 'hard' is coming soon: build the medium agent until it exists
     const level: Difficulty = difficulty === 'hard' ? 'medium' : difficulty;
     const b = BUDGETS[level];

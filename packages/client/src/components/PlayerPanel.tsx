@@ -9,6 +9,8 @@ import type { PlayerColor } from '@finity/engine';
 interface PlayerPanelProps {
   color: PlayerColor;
   isTurn: boolean;
+  playerCount?: number;
+  selectedAgent?: string;
   winners: PlayerColor[];
   /** Controlled move-type value (PlayView owns per-seat selections so the choice
    *  survives turn changes and can be re-applied to the input filter). Falls back
@@ -18,17 +20,20 @@ interface PlayerPanelProps {
   onMoveSelect?: (color: PlayerColor, moveType: string) => void;
 }
 
-type AgentType = 'human-loc' | 'ai-random' | 'ai-easy' | 'ai-medium' | 'ai-hard';
+type AgentType = 'human-loc' | 'ai-random' | 'ai-easy' | 'ai-medium' | 'ai-hard' | 'ai-competitive';
 
 export default function PlayerPanel({
   color,
   isTurn,
+  playerCount,
+  selectedAgent,
   winners,
   moveType: moveTypeProp,
   onAgentChange,
   onMoveSelect,
 }: PlayerPanelProps) {
-  const [agent, setAgent] = useState<AgentType>('human-loc');
+  const [localAgent, setAgent] = useState<AgentType>('human-loc');
+  const agent = selectedAgent ?? localAgent;
   const [internalMoveType, setInternalMoveType] = useState<string>('select');
   // const [moveType, setMoveType] = useState<string>('select');
   const moveType = moveTypeProp ?? internalMoveType;
@@ -61,6 +66,9 @@ export default function PlayerPanel({
         <option value="ai-random">Random Moves AI</option>
         <option value="ai-easy">Easy AI</option>
         <option value="ai-medium">Medium AI</option>
+        <option value="ai-competitive" disabled={playerCount !== 2}>
+          Competitive minimax (2P)
+        </option>
         <option value="ai-hard">Hard AI (RL, 2 player)</option>
         <option value="ai-custom" disabled>Custom AI</option>
       </select>

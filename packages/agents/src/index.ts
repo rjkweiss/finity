@@ -7,6 +7,14 @@ export { RandomAgent, WeightedRandomAgent, type RandomAgentOptions } from './ai-
 // search-based opponents
 export { MinimaxAgent, type MinimaxOptions } from './ai-minimax';
 export { MCTSAgent, type MctsOptions } from './ai-mcts';
+export { CompetitiveMinimaxAgent } from './competitive/agent';
+export { minimax as competitiveMinimax } from './competitive/minimax';
+export { explainPosition as explainCompetitivePosition } from './competitive/evaluate';
+export { checkForcedFinish as checkCompetitiveFinish } from './competitive/proof';
+export type {
+    SearchOptions as CompetitiveSearchOptions,
+    SearchResult as CompetitiveSearchResult,
+} from './competitive/common';
 export { createBuiltinAgent, type Difficulty } from './ai-builtin';
 
 // Shared AI helpers (exported for tests / custom-agent authors)
