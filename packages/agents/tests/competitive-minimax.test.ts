@@ -18,8 +18,8 @@ import {
     MinimaxAgent,
     MoveAbortedError,
 } from '@finity/agents';
-import { advantage, evaluatePosition } from '../../agents/src/competitive/evaluate';
-import { Budget } from '../../agents/src/competitive/common';
+import { advantage, evaluatePosition } from '../src/competitive/evaluate';
+import { Budget } from '../src/competitive/common';
 
 // Orders belong to @finity/engine. No archive, server or parser is required.
 const tony = {

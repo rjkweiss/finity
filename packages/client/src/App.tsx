@@ -34,6 +34,7 @@ const TURN_DELAY_MS = 600;
 const DIFFICULTY_BY_SEL: Record<string, Difficulty> = {
   'ai-easy': 'easy',
   'ai-medium': 'medium',
+  'ai-competitive-mcts': 'competitive-mcts',
   'ai-competitive': 'competitive',
   'ai-hard': 'hard',
 };
@@ -42,7 +43,7 @@ const ALL_COLORS: PlayerColor[] = ['cyan', 'yellow', 'red', 'purple'];
 
 /**
  * Map a PlayerPanel dropdown value to a concrete agent.
- * Search AIs run in a Web Worker. Competitive is available only at two seats.
+ * Search AIs run in a Web Worker. Competitive MCTS needs three or four seats.
  * For other levels the factory selects two-player minimax or 3–4 player MCTS.
  * fallback covers environments without Worker (jsdom / headless tests).
  */
@@ -55,7 +56,11 @@ function makeAgent(color: PlayerColor, sel: string, playerCount: number): Player
   const difficulty = DIFFICULTY_BY_SEL[sel];
   if (difficulty) {
     return typeof Worker !== 'undefined'
-      ? new WorkerSearchAgent({ difficulty, playerCount, id: `ai-${difficulty}-${color}` })
+      ? new WorkerSearchAgent({
+        difficulty, playerCount, id: `ai-${difficulty}-${color}`,
+        seed: difficulty === 'competitive-mcts' ? 42 : undefined,
+      })
+
       : createBuiltinAgent(difficulty, playerCount);
   }
   if (sel === 'ai-random') {
@@ -81,12 +86,13 @@ export default function App() {
     purple: 'human-loc',
   });
 
-  // Keep the saved two-player choice and display the same seat the orchestrator uses.
+  // Keep saved choices and show the same active seat the orchestrator uses.
   const activeSelections = useMemo(() => {
     const active: Record<string, string> = {};
     for (const color of config.playerColors) {
       const requested = agentSel[color] ?? 'human-loc';
-      active[color] = requested === 'ai-competitive' && config.playerColors.length !== 2
+      active[color] = (requested === 'ai-competitive' && config.playerColors.length !== 2) ||
+        (requested === 'ai-competitive-mcts' && ![3, 4].includes(config.playerColors.length))
         ? 'human-loc' : requested;
     }
     return active;

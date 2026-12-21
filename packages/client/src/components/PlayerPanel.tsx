@@ -20,7 +20,7 @@ interface PlayerPanelProps {
   onMoveSelect?: (color: PlayerColor, moveType: string) => void;
 }
 
-type AgentType = 'human-loc' | 'ai-random' | 'ai-easy' | 'ai-medium' | 'ai-hard' | 'ai-competitive';
+type AgentType = 'human-loc' | 'ai-random' | 'ai-easy' | 'ai-medium' | 'ai-hard' | 'ai-competitive' | 'ai-competitive-mcts';
 
 export default function PlayerPanel({
   color,
@@ -66,6 +66,9 @@ export default function PlayerPanel({
         <option value="ai-random">Random Moves AI</option>
         <option value="ai-easy">Easy AI</option>
         <option value="ai-medium">Medium AI</option>
+        <option value="ai-competitive-mcts" disabled={playerCount !== 3 && playerCount !== 4}>
+          Competitive MCTS (3–4P)
+        </option>
         <option value="ai-competitive" disabled={playerCount !== 2}>
           Competitive minimax (2P)
         </option>
