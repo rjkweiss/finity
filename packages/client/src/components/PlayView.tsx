@@ -35,7 +35,7 @@ export interface PlayViewProps {
   agents?: AgentMap;
   pathPattern?: ArrowColor[];
   viewIndex?: ViewIndex;
-  agentSelections?: Readonly<Record<string, string>>;
+  agentSelections?: Partial<Record<PlayerColor, string>>;
   onAgentChange?: (color: PlayerColor, sel: string) => void;
   /** Show an earlier position (null = live). App owns the view so the Header can drive it. */
   onViewIndexChange?: (view: ViewIndex) => void;
@@ -238,12 +238,11 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
     <PlayerPanel
       key={color}
       color={color}
-      playerCount={colors.length}
-      selectedAgent={agentSelections?.[color]}
       isTurn={!isOver && color === currentColor}
       winners={state.winners}
       moveType={moveTypeBySeat[color] ?? 'select'}
       onMoveSelect={handleMoveSelect}
+      selectedAgent={agentSelections?.[color]}
       onAgentChange={onAgentChange}
     />
   );

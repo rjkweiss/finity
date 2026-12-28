@@ -14,12 +14,12 @@ import {
   LocalHumanAgent,
   WeightedRandomAgent,
   createBuiltinAgent,
-  LearnedAgent,
   type Difficulty,
   type PlayerAgent,
 } from '@finity/agents';
 import Header from './components/Header';
 import { PlayView } from './components/PlayView';
+import AgentsView from './components/AgentsView';
 import ReplayView from './components/ReplayView';
 import { GameOrchestrator, type AgentMap } from './orchestrator';
 import { GameRecorder, agentInfoMap } from '@finity/recorder';
@@ -34,8 +34,6 @@ const TURN_DELAY_MS = 600;
 const DIFFICULTY_BY_SEL: Record<string, Difficulty> = {
   'ai-easy': 'easy',
   'ai-medium': 'medium',
-  'ai-competitive-mcts': 'competitive-mcts',
-  'ai-competitive': 'competitive',
   'ai-hard': 'hard',
 };
 
@@ -43,24 +41,15 @@ const ALL_COLORS: PlayerColor[] = ['cyan', 'yellow', 'red', 'purple'];
 
 /**
  * Map a PlayerPanel dropdown value to a concrete agent.
- * Search AIs run in a Web Worker. Competitive MCTS needs three or four seats.
- * For other levels the factory selects two-player minimax or 3–4 player MCTS.
- * fallback covers environments without Worker (jsdom / headless tests).
+ * The worker and direct fallback share the built-in registry. Medium uses
+ * minimax at two seats and MCTS at three or four, with the same turn seed.
+ * Hard adds the deployed graph model to search in both environments.
  */
 function makeAgent(color: PlayerColor, sel: string, playerCount: number): PlayerAgent {
-  // Hard is the learned policy in 2-player games: no search, no worker (a move takes well under a ms)
-  if (sel === 'ai-hard' && playerCount === 2) {
-    return LearnedAgent.fromUrl(`${(import.meta as ImportMeta & { env: { BASE_URL: string } }).env.BASE_URL}models/hard-v1.json`, { id: `ai-hard-${color}` });
-  }
-
   const difficulty = DIFFICULTY_BY_SEL[sel];
   if (difficulty) {
     return typeof Worker !== 'undefined'
-      ? new WorkerSearchAgent({
-        difficulty, playerCount, id: `ai-${difficulty}-${color}`,
-        seed: difficulty === 'competitive-mcts' ? 42 : undefined,
-      })
-
+      ? new WorkerSearchAgent({ difficulty, playerCount, seed: 42, id: `ai-${difficulty}-${color}` })
       : createBuiltinAgent(difficulty, playerCount);
   }
   if (sel === 'ai-random') {
@@ -86,25 +75,13 @@ export default function App() {
     purple: 'human-loc',
   });
 
-  // Keep saved choices and show the same active seat the orchestrator uses.
-  const activeSelections = useMemo(() => {
-    const active: Record<string, string> = {};
-    for (const color of config.playerColors) {
-      const requested = agentSel[color] ?? 'human-loc';
-      active[color] = (requested === 'ai-competitive' && config.playerColors.length !== 2) ||
-        (requested === 'ai-competitive-mcts' && ![3, 4].includes(config.playerColors.length))
-        ? 'human-loc' : requested;
-    }
-    return active;
-  }, [config, agentSel]);
-
   const agents = useMemo(() => {
     const map: AgentMap = {};
     for (const c of config.playerColors) {
-      map[c] = makeAgent(c, activeSelections[c], config.playerColors.length);
+      map[c] = makeAgent(c, agentSel[c] ?? 'human-loc', config.playerColors.length);
     }
     return map;
-  }, [config, activeSelections]);
+  }, [config, agentSel]);
 
   // const pattern = generatePathPattern();
 
@@ -172,7 +149,7 @@ export default function App() {
         {activeView === 'play' && (
           <PlayView
             orchestrator={orch}
-            agentSelections={activeSelections}
+            agentSelections={agentSel}
             onAgentChange={(color, sel) =>
               setAgentSel((prev) => ({ ...prev, [color]: sel }))
             }
@@ -184,7 +161,7 @@ export default function App() {
           />
         )}
         {activeView === 'agents' && (
-          <div className="placeholder-view"><h2>Agent Editor</h2><p>Coming in Phase 6</p></div>
+          <AgentsView orchestrator={orch} viewIndex={viewIndex} />
         )}
         {activeView === 'history' && (
           <ReplayView latestRecord={lastRecord} getLiveRecord={() => recorder.toRecord()} />

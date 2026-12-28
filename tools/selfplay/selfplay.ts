@@ -30,7 +30,7 @@
  *
  *   npx tsx tools/selfplay/selfplay.ts \
  *       --a "minimax:timeMs=300,maxDepth=2,label=rings" \
- *       --b "minimax:timeMs=300,maxDepth=2,w.progress=0,w.ringDeficit=0,label=norings" \
+ *       --b "minimax:timeMs=300,maxDepth=2,w.progress=0,label=norings" \
  *       --games 40 --seed 1 --out runs/rings.jsonl
  *
  *   npx tsx tools/selfplay/selfplay.ts --summarize runs/rings.jsonl
@@ -39,21 +39,18 @@
  *
  *   kind[:key=value,key=value,...]
  *
- *   kinds:  minimax | mcts | random | weighted | easy | medium | hard
+ *   kinds:  minimax | random | weighted | easy | medium | hard
  *   keys:   label=<name>        name shown in reports (default: the spec)
  *           timeMs=<n|inf>      per-move budget
  *           maxDepth=<n>        minimax depth cap
- *           rolloutDepth=<n>    MCTS playout depth
- *           opponentWeight=<x>  minimax differential weight (see ai-common)
- *           rootBonuses=<0|1>   minimax root move bonuses on/off (default on)
- *           killerHistory=<0|1> minimax killer/history move ordering on/off (default on)
- *           b.<name>=<x>        override one root judgement weight, e.g. b.doubleUp=0
- *           w.<term>=<x>        override one evaluation weight
+ *           w.<term>=<x>        plan, progress, safety or control
+ *   The command line runs paired two-player matches. The exported buildAgent
+ *   also accepts mcts for larger tables with rolloutPlies, iterations,
+ *   rootWidening, replyWidening and exploration.
  *
  *   Unknown keys and unknown weight names are errors, not silent no-ops: a
  *   typo in w.progress would otherwise run the wrong experiment quietly.
  *
- * See docs/selfplay.md for how to read the report.
  */
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -62,10 +59,8 @@ import { fileURLToPath } from 'node:url';
 
 import * as engine from '@finity/engine';
 import {
-    DEFAULT_WEIGHTS,
     generatePathPattern,
     longestLegalPathLength,
-    type EvalWeights,
     type FinityGameState,
     type GameConfig,
     type GameResult,
@@ -78,12 +73,10 @@ import {
     RandomAgent,
     WeightedRandomAgent,
     createBuiltinAgent,
-    LearnedAgent,
-    parsePolicy,
-    RACE_WEIGHTS,
+    SEARCH_WEIGHTS,
+    DEFAULT_SEARCH_MS,
     type Difficulty,
-    type LearnedPolicy,
-    type RaceWeights,
+    type SearchWeights,
     type PlayerAgent,
 } from '@finity/agents';
 import { GameRecorder, agentInfoMap } from '@finity/recorder';
@@ -127,16 +120,7 @@ export function deriveSeed(parent: number, ...parts: number[]): number {
 // Agent specs
 // =============================================================
 
-const KINDS = [
-    'minimax',
-    'mcts',
-    'random',
-    'weighted',
-    'easy',
-    'medium',
-    'hard',
-    'learned'
-] as const;
+const KINDS = ['minimax', 'mcts', 'random', 'weighted', 'easy', 'medium', 'hard'] as const;
 export type AgentKind = (typeof KINDS)[number];
 
 export interface AgentSpec {
@@ -144,34 +128,15 @@ export interface AgentSpec {
     label: string;
     timeMs?: number;
     maxDepth?: number;
-    rolloutDepth?: number;
-    opponentWeight?: number;
-    /** 0 turns off minimax's root move bonuses (reversal value, block impact). */
-    rootBonuses?: number;
-    /** 0 turns off minimax's killer-move and history ordering. */
-    killerHistory?: number;
-    /** `learned` only: path of an exported weights file (tools/rl/python/export_policy.py). */
-    file?: string;
-    /** `learned` only: 0 plays the best move; above 0 samples. */
-    temperature?: number;
-    weights: Partial<EvalWeights>;
-    /** Per-agent overrides of minimax's root judgement weights (MOVE_BONUS). */
-    bonus: Record<string, number>;
-    pvs?: number;
-    lmr?: number;
+    rolloutPlies?: number;
+    iterations?: number;
+    rootWidening?: number;
+    replyWidening?: number;
+    exploration?: number;
+    weights: Partial<SearchWeights>;
 }
 
-const NUMERIC_KEYS = [
-    'timeMs',
-    'maxDepth',
-    'rolloutDepth',
-    'opponentWeight',
-    'rootBonuses',
-    'killerHistory',
-    'pvs',
-    'lmr',
-    'temperature'
-] as const;
+const MCTS_OPTIONS = ['rolloutPlies', 'iterations', 'rootWidening', 'replyWidening', 'exploration'] as const;
 
 export function parseAgentSpec(text: string): AgentSpec {
     const [kindPart, rest = ''] = text.split(':', 2);
@@ -180,22 +145,20 @@ export function parseAgentSpec(text: string): AgentSpec {
         throw new Error(`Unknown agent kind "${kindPart}". Expected one of: ${KINDS.join(', ')}`);
     }
 
-    const spec: AgentSpec = { kind, label: text, weights: {}, bonus: {} };
-    const weightNames = new Set(Object.keys(kind === 'minimax' ? RACE_WEIGHTS : DEFAULT_WEIGHTS));
+    const spec: AgentSpec = { kind, label: text, weights: {} };
+    const weightNames = new Set(Object.keys(SEARCH_WEIGHTS));
+    const allowed = new Set(kind === 'minimax' ? ['timeMs', 'maxDepth']
+        : kind === 'mcts' ? ['timeMs', ...MCTS_OPTIONS] : []);
 
     for (const pair of rest.split(',').map((s) => s.trim()).filter(Boolean)) {
         const eq = pair.indexOf('=');
         if (eq < 0) throw new Error(`Malformed option "${pair}" in "${text}" (expected key=value)`);
-        const key = pair.slice(0, eq).trim();
+        const option = pair.slice(0, eq).trim();
+        const key = option === 'rolloutDepth' ? 'rolloutPlies' : option;
         const raw = pair.slice(eq + 1).trim();
 
         if (key === 'label') {
             spec.label = raw;
-            continue;
-        }
-
-        if (key === 'file') {
-            spec.file = raw;
             continue;
         }
 
@@ -206,7 +169,7 @@ export function parseAgentSpec(text: string): AgentSpec {
             throw new Error(`"${key}": root move bonuses belonged to the old minimax and were removed`);
         }
 
-        if (key.startsWith('w.')) {
+        if (key.startsWith('w.') && (kind === 'minimax' || kind === 'mcts')) {
             const term = key.slice(2);
             if (!weightNames.has(term)) {
                 throw new Error(
@@ -217,7 +180,7 @@ export function parseAgentSpec(text: string): AgentSpec {
             continue;
         }
 
-        if ((NUMERIC_KEYS as readonly string[]).includes(key)) {
+        if (allowed.has(key)) {
             (spec as unknown as Record<string, number>)[key] = value;
             continue;
         }
@@ -228,19 +191,6 @@ export function parseAgentSpec(text: string): AgentSpec {
     return spec;
 }
 
-/** Parsed weights files, so a 100-game match reads each file once,
- * not once per game.
- */
-const policyCache = new Map<string, LearnedPolicy>();
-function loadPolicy(file: string): LearnedPolicy {
-    let policy = policyCache.get(file);
-    if (!policy) {
-        policy = parsePolicy(JSON.parse(readFileSync(file, 'utf8')));
-        policyCache.set(file, policy);
-    }
-    return policy;
-}
-
 export function buildAgent(
     spec: AgentSpec,
     seat: PlayerColor,
@@ -248,55 +198,25 @@ export function buildAgent(
     playerCount: number
 ): PlayerAgent {
     const id = `${spec.label}-${seat}`;
-    const weights: EvalWeights = { ...DEFAULT_WEIGHTS, ...spec.weights };
+    const options = {
+        id, label: spec.label, timeMs: spec.timeMs ?? DEFAULT_SEARCH_MS, weights: spec.weights,
+    };
 
     switch (spec.kind) {
-        case 'minimax': {
-            // the race minimax: pvs, lmr, opponentWeight, rootBonuses and
-            // killerHistory belonged to the old minimax
-            const removed = (['pvs', 'lmr', 'opponentWeight', 'rootBonuses', 'killerHistory'] as const)
-                .filter((k) => spec[k] !== undefined);
-            if (removed.length) {
-                throw new Error(`${removed.join(', ')}: options of the old minimax, which was removed`);
-            }
-            return new MinimaxAgent({
-                id,
-                label: spec.label,
-                timeMs: spec.timeMs ?? 1000,
-                maxDepth: spec.maxDepth ?? 2,
-                weights: spec.weights as Partial<RaceWeights>,
-                seed,
-            });
-        }
+        case 'minimax':
+            if (playerCount !== 2) throw new RangeError('Minimax requires two players');
+            return new MinimaxAgent({ ...options, maxDepth: spec.maxDepth });
         case 'mcts':
+            if (playerCount !== 3 && playerCount !== 4) throw new RangeError('MCTS requires three or four players');
             return new MCTSAgent({
-                id,
-                label: spec.label,
-                timeMs: spec.timeMs ?? 1000,
-                rolloutDepth: spec.rolloutDepth,
-                evalWeights: weights,
-                rng: mulberry32(seed),
+                ...options, seed, rolloutPlies: spec.rolloutPlies, iterations: spec.iterations,
+                rootWidening: spec.rootWidening, replyWidening: spec.replyWidening, exploration: spec.exploration,
             });
         case 'random':
             return new RandomAgent({ id, label: spec.label, rng: mulberry32(seed) });
         case 'weighted':
             return new WeightedRandomAgent({ id, label: spec.label, rng: mulberry32(seed) });
-        case 'learned':
-            if (!spec.file) throw new Error('"learned" needs file=<weights.json>, for example learned:file=packages/client/public/models/hard-v1.json');
-            return new LearnedAgent({
-                id,
-                label: spec.label,
-                policy: loadPolicy(spec.file),
-                temperature: spec.temperature,
-                rng: mulberry32(seed),
-            });
         default:
-            if (Object.keys(spec.weights).length || spec.timeMs || spec.maxDepth) {
-                throw new Error(
-                    `"${spec.kind}" uses the built-in budgets and default weights. ` +
-                    'Use kind "minimax" or "mcts" to override them.'
-                );
-            }
             return createBuiltinAgent(spec.kind as Difficulty, playerCount, seed);
     }
 }
@@ -715,7 +635,7 @@ function parseCli(argv: string[]): Cli {
             case '--help':
             case '-h':
                 console.log(USAGE);
-                process.exit(0);
+                return process.exit(0);
             default:
                 throw new Error(`Unknown flag ${flag}\n\n${USAGE}`);
         }
@@ -725,22 +645,21 @@ function parseCli(argv: string[]): Cli {
 }
 
 const USAGE = `Usage:
-    npx tsx tools/selfplay/selfplay.ts --a <spec> --b <spec> [options]
-    npx tsx tools/selfplay/selfplay.ts --summarize <file.jsonl> [more files...]
+  npx tsx tools/selfplay/selfplay.ts --a <spec> --b <spec> [options]
+  npx tsx tools/selfplay/selfplay.ts --summarize <file.jsonl> [more files...]
 
 Options:
-    --games N        games to play, rounded up to an even number (default 20)
-    --seed S         master seed for patterns and agents (default 1)
-    --max-moves N    move cap per game (default 300)
-    --repetition N   void a game when a position occurs N times (default 3; 0 = off)
-    --out FILE       append one JSON line per game
-    --records DIR    also write each game's GameRecord JSON
-    --shard i/n      play only pairs where pair % n == i (run n processes in parallel)
+  --games N        games to play, rounded up to an even number (default 20)
+  --seed S         master seed for patterns and agents (default 1)
+  --max-moves N    move cap per game (default 300)
+  --repetition N   void a game when a position occurs N times (default 3; 0 = off)
+  --out FILE       append one JSON line per game
+  --records DIR    also write each game's GameRecord JSON
+  --shard i/n      play only pairs where pair % n == i (run n processes in parallel)
 
 Spec:  kind[:key=value,...]
-    kinds  minimax | mcts | random | weighted | easy | medium | hard | learned
-    keys   label, file (learned: weights path), temperature (learned), timeMs (number or inf), maxDepth, rolloutDepth, opponentWeight,
-        rootBonuses (0 or 1), killerHistory (0 or 1), w.<weight>, b.<bonus>`;
+  kinds  minimax | random | weighted | easy | medium | hard
+  keys   label, and for minimax only, timeMs, maxDepth, w.plan, w.progress, w.safety, w.control`;
 
 async function main(): Promise<void> {
     const cli = parseCli(process.argv.slice(2));

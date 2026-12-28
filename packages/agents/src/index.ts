@@ -5,23 +5,16 @@ export { LocalHumanAgent } from './human-local';
 export { RandomAgent, WeightedRandomAgent, type RandomAgentOptions } from './ai-random';
 
 // search-based opponents
-export { MinimaxAgent, type MinimaxOptions } from './ai-minimax';
-export { MCTSAgent, type MctsOptions } from './ai-mcts';
-export { CompetitiveMctsAgent } from './competitive/mcts-agent';
-export {
-    mcts as competitiveMcts,
-    type CompetitiveMctsOptions,
-    type CompetitiveMctsResult,
-} from './competitive/mcts';
-export { CompetitiveMinimaxAgent } from './competitive/agent';
-export { minimax as competitiveMinimax } from './competitive/minimax';
-export { explainPosition as explainCompetitivePosition } from './competitive/evaluate';
-export { checkForcedFinish as checkCompetitiveFinish } from './competitive/proof';
-export type {
-    SearchOptions as CompetitiveSearchOptions,
-    SearchResult as CompetitiveSearchResult,
-} from './competitive/common';
+export { MinimaxAgent, minimax, type MinimaxOptions } from './ai-minimax';
+export { MCTSAgent, mcts, type MctsOptions, type MctsResult } from './ai-mcts';
+export { HardAgent, hardSearch, defaultModel, type HardOptions, type HardResult } from './ai-hard';
+export { inspectPosition, type Inspection } from './inspect';
+export { GraphModel, type Checkpoint } from './graph/model';
 export { createBuiltinAgent, type Difficulty } from './ai-builtin';
+
+export { explainPosition, DEFAULT_WEIGHTS as SEARCH_WEIGHTS, type Weights as SearchWeights } from './search/evaluate';
+export { checkForcedFinish } from './search/proof';
+export { DEFAULT_SEARCH_MS, type SearchResult } from './search/common';
 
 // Shared AI helpers (exported for tests / custom-agent authors)
 export {
@@ -32,10 +25,3 @@ export {
     seededRng,
     type Rng,
 } from './ai-common';
-
-export * from './ai-minimax';
-export * from './ai-judgement';
-
-export * from './rl-encoding';
-export * from './learned-policy';
-export * from './ai-learned';

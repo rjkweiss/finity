@@ -21,3 +21,8 @@ Thumbs.db
 
 # Test
 coverage/
+
+# Local model training
+__pycache__/
+.venv/
+tools/training-runner/runs/

@@ -57,7 +57,7 @@ describe('MinimaxAgent (2-player)', () => {
 describe('MCTSAgent (3-player)', () => {
     it('returns a legal move within a small budget', async () => {
         const state = createGame(CONFIG_3P, PATTERN);
-        const agent = new MCTSAgent({ timeMs: 300, rolloutDepth: 20 });
+        const agent = new MCTSAgent({ timeMs: 300, rolloutPlies: 20 });
         const move = await agent.move('cyan', state, liveCtx());
         expect(isLegal(move, state, 'cyan')).toBe(true);
     });
@@ -73,7 +73,12 @@ describe('createBuiltinAgent', () => {
     it('uses minimax for 2 players and MCTS for 3-4', () => {
         expect(createBuiltinAgent('medium', 2)).toBeInstanceOf(MinimaxAgent);
         expect(createBuiltinAgent('medium', 3)).toBeInstanceOf(MCTSAgent);
-        expect(createBuiltinAgent('hard', 4)).toBeInstanceOf(MCTSAgent);
+        expect(createBuiltinAgent('medium', 4)).toBeInstanceOf(MCTSAgent);
+        for (const n of [2, 3, 4]) {
+            expect(createBuiltinAgent('medium', n)).toMatchObject({ id: 'ai-medium', label: 'Medium AI' });
+            expect(createBuiltinAgent('easy', n)).toMatchObject({ id: 'ai-easy', label: 'Easy AI' });
+        }
+        for (const n of [1, 2.5, 5]) expect(() => createBuiltinAgent('medium', n)).toThrow(RangeError);
     });
 
     it('produces an agent that returns a legal move', async () => {

@@ -9,33 +9,30 @@ import type { PlayerColor } from '@finity/engine';
 interface PlayerPanelProps {
   color: PlayerColor;
   isTurn: boolean;
-  playerCount?: number;
-  selectedAgent?: string;
   winners: PlayerColor[];
   /** Controlled move-type value (PlayView owns per-seat selections so the choice
    *  survives turn changes and can be re-applied to the input filter). Falls back
    * to internal state when omitted */
   moveType?: string;
+  selectedAgent?: string;
   onAgentChange?: (color: PlayerColor, agent: string) => void;
   onMoveSelect?: (color: PlayerColor, moveType: string) => void;
 }
 
-type AgentType = 'human-loc' | 'ai-random' | 'ai-easy' | 'ai-medium' | 'ai-hard' | 'ai-competitive' | 'ai-competitive-mcts';
+type AgentType = 'human-loc' | 'ai-random' | 'ai-easy' | 'ai-medium' | 'ai-hard';
 
 export default function PlayerPanel({
   color,
   isTurn,
-  playerCount,
-  selectedAgent,
   winners,
   moveType: moveTypeProp,
+  selectedAgent,
   onAgentChange,
   onMoveSelect,
 }: PlayerPanelProps) {
   const [localAgent, setAgent] = useState<AgentType>('human-loc');
-  const agent = selectedAgent ?? localAgent;
   const [internalMoveType, setInternalMoveType] = useState<string>('select');
-  // const [moveType, setMoveType] = useState<string>('select');
+  const agent = selectedAgent ?? localAgent;
   const moveType = moveTypeProp ?? internalMoveType;
 
   const winIndex = winners.indexOf(color);
@@ -58,6 +55,7 @@ export default function PlayerPanel({
       {/* Agent selector */}
       <select
         className="form-select"
+        aria-label={`${color} player`}
         value={agent}
         onChange={(e) => handleAgentChange(e.target.value)}
       >
@@ -66,13 +64,7 @@ export default function PlayerPanel({
         <option value="ai-random">Random Moves AI</option>
         <option value="ai-easy">Easy AI</option>
         <option value="ai-medium">Medium AI</option>
-        <option value="ai-competitive-mcts" disabled={playerCount !== 3 && playerCount !== 4}>
-          Competitive MCTS (3–4P)
-        </option>
-        <option value="ai-competitive" disabled={playerCount !== 2}>
-          Competitive minimax (2P)
-        </option>
-        <option value="ai-hard">Hard AI (RL, 2 player)</option>
+        <option value="ai-hard">Hard AI</option>
         <option value="ai-custom" disabled>Custom AI</option>
       </select>
 
@@ -119,6 +111,7 @@ function HumanControlPanel({
     <div className="player-controls">
       <select
         className="form-select"
+        aria-label={`${color} move type`}
         value={moveType}
         onChange={(e) => onMoveSelect(e.target.value)}
       >

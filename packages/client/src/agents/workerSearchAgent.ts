@@ -25,6 +25,11 @@ export interface WorkerSearchAgentOptions {
     label?: string;
 }
 
+// The inspector gets its own instance. Its messages cannot alter an active game.
+export function createSearchWorker() {
+    return new Worker(new URL('../workers/search.worker.ts', import.meta.url), { type: 'module' });
+}
+
 export class WorkerSearchAgent implements PlayerAgent {
     readonly id: string;
     readonly label: string;
@@ -44,7 +49,7 @@ export class WorkerSearchAgent implements PlayerAgent {
         this.playerCount = opts.playerCount;
         this.seed = opts.seed ?? (Math.random() * 2 ** 32) >>> 0;
         this.id = opts.id ?? `ai-worker-${opts.difficulty}`;
-        this.label = opts.label ?? `AI (${opts.difficulty})`;
+        this.label = opts.label ?? { easy: 'Easy AI', medium: 'Medium AI', hard: 'Hard AI' }[opts.difficulty];
     }
 
     move(color: PlayerColor, state: FinityGameState, ctx: MoveContext): Promise<MoveAction> {
@@ -62,7 +67,7 @@ export class WorkerSearchAgent implements PlayerAgent {
             };
             const onMessage = (e: MessageEvent<WorkerResponse>) => {
                 const msg = e.data;
-                if (msg.kind === 'ready' || msg.requestId !== requestId) return;
+                if (msg.kind === 'ready' || msg.kind === 'inspection' || msg.requestId !== requestId) return;
                 cleanup();
                 if (msg.kind === 'result') resolve(msg.move);
                 else reject(new Error(`search worker: ${msg.message}`));
@@ -93,10 +98,7 @@ export class WorkerSearchAgent implements PlayerAgent {
 
     private ensureWorker(): Worker {
         if (this.worker) return this.worker;
-        // Static URL is required by Vite's worker bundling — do not compute it.
-        const worker = new Worker(new URL('../workers/search.worker.ts', import.meta.url), {
-            type: 'module',
-        });
+        const worker = createSearchWorker();
         const init: WorkerRequest = {
             kind: 'init',
             difficulty: this.difficulty,

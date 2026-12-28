@@ -1,11 +1,11 @@
-// Runs the built-in search agents (Minimax / MCTS) off the main thread. The agent
+// Runs the built-in search agents, including graph inference, off the main thread. The agent
 // instance persists for the worker's lifetime, so anything it accumulates across
 // moves survives between turns. Cancellation is NOT done via the abort signal here:
 // the search loop is synchronous and the worker is single-threaded, so a posted
 // "abort" message would only be seen after the search finished anyway. The main
 // thread cancels by terminating the worker (see WorkerSearchAgent).
 
-import { createBuiltinAgent, type PlayerAgent } from '@finity/agents';
+import { createBuiltinAgent, inspectPosition, type PlayerAgent } from '@finity/agents';
 import type { WorkerRequest, WorkerResponse } from './searchProtocol';
 
 // Minimal structural typing keeps this file compiling under the client's DOM lib
@@ -29,18 +29,15 @@ async function handle(msg: WorkerRequest): Promise<void> {
         return;
     }
 
-    if (!agent) {
-        scope.postMessage({
-            kind: 'error',
-            requestId: msg.requestId,
-            message: 'worker received "move" before "init"',
-        });
-        return;
-    }
-
     try {
+        if (msg.kind === 'inspect') {
+            const report = inspectPosition(msg.state, msg.compare);
+            scope.postMessage({ kind: 'inspection', requestId: msg.requestId, report });
+            return;
+        }
+        if (!agent) throw new Error('worker received "move" before "init"');
         // Signal is inert by design (see header comment); budgets inside the agent
-        // (timeMs / maxDepth / maxIterations) bound the search.
+        // (timeMs / maxDepth / iterations) bound the search.
         const ac = new AbortController();
         const move = await agent.move(msg.color, msg.state, {
             signal: ac.signal,
