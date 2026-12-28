@@ -28,11 +28,11 @@
  *                      metric, with a README
  *
  * OPTIONS
- *   --name N          run name, so separate runs don't mix (default overnight)
+ *   --name N          run name, so separate runs don't mix (default search-v2)
  *   --games N         games per comparison, even (default 40)
  *   --shards N        parallel processes, at most your core count (default 4)
- *   --time MS         thinking time per move (default 1000, medium)
- *   --depth D         search depth cap (default 2, medium)
+ *   --time MS         thinking time per move (default 1200, medium)
+ *   --depth D         search depth cap (default 12, medium)
  *   --max-moves N     move cap per game (default 300)
  *   --seed S          patterns for the screening phase (default 7)
  *   --factors a,b     multipliers to try on each weight (default 0.5,2)
@@ -55,15 +55,14 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULT_WEIGHTS } from '@finity/engine';
-import { RACE_WEIGHTS } from '@finity/agents';
+import { SEARCH_WEIGHTS } from '@finity/agents';
 import { readRows, signTest, type GameRow } from './selfplay';
 
 // =============================================================
 // The weights, most important first
 // =============================================================
 
-type DialKind = 'w'; // evaluation weight (RACE_WEIGHTS of the minimax agent)
+type DialKind = 'w'; // evaluation weight (SEARCH_WEIGHTS of the minimax agent)
 
 interface Dial {
     kind: DialKind;
@@ -72,18 +71,11 @@ interface Dial {
     why: string;
 }
 
-/**
- * Ordering rationale: the objective path and urgency are the newest and least
- * tested terms; race and tempo are the core; fragility and redundancy are 0 by
- * default (the objective path covers them), so they are tried at +1 and -1.
- */
 const PRIORITY: Dial[] = [
-    { kind: 'w', name: 'objective', why: "Tony's objective path; hand-set at 4" },
-    { kind: 'w', name: 'urgency', why: 'how sharply the last few moves count; decides when defence beats building' },
-    { kind: 'w', name: 'race', why: 'one move of race distance; the core term' },
-    { kind: 'w', name: 'tempo', why: 'value of being the side to move' },
-    { kind: 'w', name: 'fragility', why: 'undoable steps; 0 since the objective path was added' },
-    { kind: 'w', name: 'redundancy', why: 'tied cheapest routes; 0 since the objective path was added' },
+    { kind: 'w', name: 'plan', why: 'cost to complete a viable route' },
+    { kind: 'w', name: 'progress', why: 'rings, supported prefix and frontier' },
+    { kind: 'w', name: 'safety', why: 'locked bridges and vulnerability to cuts' },
+    { kind: 'w', name: 'control', why: 'high points, secure exits and board access' },
 ];
 
 // =============================================================
@@ -106,7 +98,7 @@ interface Settings {
 
 function parseArgs(argv: string[]): Settings {
     const s: Settings = {
-        name: 'overnight', games: 40, shards: 4, timeMs: 1000, depth: 2, maxMoves: 300,
+        name: 'search-v2', games: 40, shards: 4, timeMs: 1200, depth: 12, maxMoves: 300,
         seed: 7, factors: [0.5, 2], only: null, confirm: true, dryRun: false,
     };
     for (let i = 0; i < argv.length; i++) {
@@ -142,7 +134,7 @@ function parseArgs(argv: string[]): Settings {
 // =============================================================
 
 interface Comparison {
-    id: string;              // folder name, e.g. "01-ringsOnBoard-x2"
+    id: string;              // folder name, e.g. "01-progress-x2"
     phase: 'screen' | 'confirm';
     dial: Dial;
     defaultValue: number;
@@ -152,7 +144,7 @@ interface Comparison {
 }
 
 function defaultOf(d: Dial): number | undefined {
-    const table = RACE_WEIGHTS as unknown as Record<string, number>;
+    const table = SEARCH_WEIGHTS as unknown as Record<string, number>;
     return table[d.name];
 }
 

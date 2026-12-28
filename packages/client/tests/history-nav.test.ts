@@ -7,7 +7,7 @@ import {
     type ArrowColor,
     type FinityGameState,
 } from '@finity/engine';
-import { historyLabel, navigateHistory, positionAt } from '../src/HistoryNav';
+import { historyLabel, navigateHistory, positionAt } from '../src/historyNav';
 
 const PATTERN: ArrowColor[] = ['b', 'w', 'b', 'w', 'b', 'w', 'b', 'w'];
 

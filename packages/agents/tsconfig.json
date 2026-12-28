@@ -2,11 +2,13 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
+    "resolveJsonModule": true,
     "moduleResolution": "bundler",
     "strict": true,
     "outDir": "dist",
     "rootDir": "src",
     "declaration": true,
+    "types": [],
     "lib": ["ES2022", "WebWorker"]
   },
   "include": ["src/**/*.ts"],

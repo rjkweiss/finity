@@ -19,6 +19,7 @@ import {
 } from '@finity/agents';
 import Header from './components/Header';
 import { PlayView } from './components/PlayView';
+import AgentsView from './components/AgentsView';
 import ReplayView from './components/ReplayView';
 import { GameOrchestrator, type AgentMap } from './orchestrator';
 import { GameRecorder, agentInfoMap } from '@finity/recorder';
@@ -40,15 +41,15 @@ const ALL_COLORS: PlayerColor[] = ['cyan', 'yellow', 'red', 'purple'];
 
 /**
  * Map a PlayerPanel dropdown value to a concrete agent.
- * Search AIs (easy/medium; hard is coming soon and builds on medium) run in a Web Worker; 2-player -> minimax,
- * 3-4 -> MCTS is decided inside the worker by createBuiltinAgent. The on-thread
- * fallback covers environments without Worker (jsdom / headless tests).
+ * The worker and direct fallback share the built-in registry. Medium uses
+ * minimax at two seats and MCTS at three or four, with the same turn seed.
+ * Hard adds the deployed graph model to search in both environments.
  */
 function makeAgent(color: PlayerColor, sel: string, playerCount: number): PlayerAgent {
   const difficulty = DIFFICULTY_BY_SEL[sel];
   if (difficulty) {
     return typeof Worker !== 'undefined'
-      ? new WorkerSearchAgent({ difficulty, playerCount, id: `ai-${difficulty}-${color}` })
+      ? new WorkerSearchAgent({ difficulty, playerCount, seed: 42, id: `ai-${difficulty}-${color}` })
       : createBuiltinAgent(difficulty, playerCount);
   }
   if (sel === 'ai-random') {
@@ -148,6 +149,7 @@ export default function App() {
         {activeView === 'play' && (
           <PlayView
             orchestrator={orch}
+            agentSelections={agentSel}
             onAgentChange={(color, sel) =>
               setAgentSel((prev) => ({ ...prev, [color]: sel }))
             }
@@ -159,7 +161,7 @@ export default function App() {
           />
         )}
         {activeView === 'agents' && (
-          <div className="placeholder-view"><h2>Agent Editor</h2><p>Coming in Phase 6</p></div>
+          <AgentsView orchestrator={orch} viewIndex={viewIndex} />
         )}
         {activeView === 'history' && (
           <ReplayView latestRecord={lastRecord} getLiveRecord={() => recorder.toRecord()} />

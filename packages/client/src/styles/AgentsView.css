@@ -1,0 +1,281 @@
+/* Match the board's slate frame. Scope everything to the read-only analysis tab. */
+.agents-inspector {
+    --ink: #132d38;
+    --secondary: #4d626b;
+    --edge: #cddbdc;
+    font-size: 17px;
+    line-height: 1.47;
+    margin: 0 auto 48px;
+    width: min(1396px, 97vw);
+    color: var(--ink);
+    background: #f1f5f4;
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 3px 12px #162e3820;
+}
+
+.agents-inspector header,
+.agents-intro,
+.agents-compare,
+.agents-inspector h3 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.agents-inspector header {
+    padding: 17px 28px;
+    color: white;
+    background: #293f50;
+}
+
+.agents-inspector header span {
+    color: #d5e5e9;
+    font-size: 16px;
+}
+
+.agents-intro,
+.agents-compare {
+    padding: 24px 28px;
+}
+
+.agents-inspector h2,
+.agents-inspector h3,
+.agents-inspector p {
+    margin: 0;
+}
+
+.agents-inspector h2 {
+    font-size: 29px;
+    letter-spacing: -.5px;
+}
+
+.agents-inspector h3 {
+    font-size: 21px;
+    line-height: 1.3;
+}
+
+.agents-inspector p {
+    color: var(--secondary);
+    margin-top: 6px;
+}
+
+.agents-inspector>p,
+.agents-inspector [role=status]>p {
+    margin: 0 28px 24px;
+}
+
+.agents-inspector>p:first-of-type:not(.agents-note) {
+    margin-top: 24px;
+}
+
+.agent-pattern {
+    display: flex;
+    gap: 5px;
+    padding: 9px;
+    background: #d9e3e2;
+    border-radius: 20px;
+}
+
+.agent-pattern i {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid #93a3a8;
+}
+
+.agent-pattern .b {
+    background: #203844;
+}
+
+.agent-pattern .w {
+    background: white;
+}
+
+.agents-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 0 28px;
+    gap: 18px;
+}
+
+.agents-grid section {
+    border-radius: 9px;
+    background: white;
+    border: 1px solid var(--edge);
+    padding: 22px;
+}
+
+.agents-grid p {
+    font-size: 16px;
+}
+
+.seat-estimate {
+    display: grid;
+    grid-template-columns: 72px 1fr 70px;
+    align-items: start;
+    margin-top: 20px;
+    gap: 7px;
+}
+
+.seat-estimate strong:last-child {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.estimate-track {
+    margin-top: 6px;
+    height: 12px;
+    border-radius: 7px;
+    overflow: hidden;
+    background: #ecf1f2;
+}
+
+.estimate-track div {
+    height: 100%;
+    border-radius: 7px;
+}
+
+.estimate-track .cyan {
+    background: #0798ae;
+}
+
+.estimate-track .yellow {
+    background: #eeb522;
+}
+
+.estimate-track .red {
+    background: #da5947;
+}
+
+.estimate-track .purple {
+    background: #8f59ab;
+}
+
+.seat-estimate small,
+.agents-inspector small {
+    color: var(--secondary);
+    font-size: 14px;
+    font-weight: 400;
+}
+
+.agents-inspector ol {
+    list-style: none;
+    padding: 0;
+    margin-bottom: 0;
+    counter-reset: pick;
+}
+
+.agents-inspector li {
+    counter-increment: pick;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 11px 0;
+    border-top: 1px solid #e1e9e9;
+}
+
+.agents-inspector li::before {
+    content: counter(pick);
+    color: #156b5c;
+    font-weight: bold;
+    background: #e5f4ee;
+    min-width: 28px;
+    text-align: center;
+    border-radius: 50%;
+    line-height: 28px;
+}
+
+.agents-compare div {
+    flex: 1 1 350px;
+}
+
+.agents-compare button {
+    font: inherit;
+    font-weight: 600;
+    color: white;
+    background: #076857;
+    border: 0;
+    padding: 13px 20px;
+    border-radius: 7px;
+    cursor: pointer;
+}
+
+.agents-compare button:hover {
+    background: #004e44;
+}
+
+.agents-compare button:disabled {
+    cursor: progress;
+    opacity: .75;
+}
+
+.agents-grid .decision strong {
+    display: block;
+    margin-top: 14px;
+}
+
+.agents-grid .decision:last-child {
+    border-top: 4px solid #16756a;
+    padding-top: 19px;
+}
+
+.agents-inspector summary {
+    color: #126453;
+    margin-top: 10px;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.agents-inspector table {
+    border-collapse: collapse;
+    font-size: 15px;
+    width: 100%;
+    margin-top: 12px;
+}
+
+.agents-inspector :is(th, td) {
+    text-align: right;
+    padding: 7px 5px;
+    border-bottom: 1px solid var(--edge);
+}
+
+.agents-inspector :is(th, td):first-child {
+    text-align: left;
+}
+
+.agents-inspector tbody tr:first-child {
+    background: #e5f4ee;
+    color: #166050;
+}
+
+.agents-inspector .agents-note {
+    margin: 18px 28px;
+    font-size: 15px;
+}
+
+.agents-inspector footer {
+    padding: 15px 28px;
+    background: #dfe8e7;
+    color: #445c64;
+    font-size: 15px;
+}
+
+@media (max-width: 870px) {
+    .agents-grid {
+        grid-template-columns: 1fr;
+        padding: 0 16px;
+    }
+
+    .agents-intro,
+    .agents-compare {
+        padding: 20px 16px;
+    }
+
+    .seat-estimate {
+        grid-template-columns: 64px 1fr 56px;
+    }
+}

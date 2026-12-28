@@ -44,16 +44,29 @@ describe('MoveInputHandler', () => {
         expect(submit).not.toHaveBeenCalled();
     });
 
-    it('enters disambiguation when a target maps to several moves, then submits the chosen one', () => {
+    it('uses the selected color when aiming at a slot with both arrows', () => {
         const { handler, submit } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w')]);
-        const entered = handler.selectTarget({ kind: 'slot', slotId: 5 });
+        expect(handler.selectTarget({ kind: 'slot', slotId: 5 })).toBe(true);
+        expect(handler.getPhase().phase).toBe('aiming');
+        expect(handler.aimColors()).toEqual(['b', 'w']);
+        handler.setAimColor('w');
+        handler.aimToward('N');
+        expect(handler.confirmAim()).toBe(true);
+        expect(submit).toHaveBeenCalledWith(arrowOn(5, 'w'));
+        expect(handler.getPhase().phase).toBe('selecting');
+    });
+
+    it('disambiguates multiple non-arrow actions on a station', () => {
+        const base: MoveAction = { type: 'place', pieceToAdd: { type: 'basePost', color, toStation: 'N' } };
+        const { handler, submit } = makeHandler([ringAt('N'), base]);
+        const entered = handler.selectTarget({ kind: 'station', station: 'N' });
         expect(entered).toBe(true);
         const phase = handler.getPhase();
         expect(phase.phase).toBe('disambiguating');
         if (phase.phase !== 'disambiguating') throw new Error('unreachable');
         expect(phase.options.length).toBe(2);
         expect(handler.selectOption(phase.options[1].id)).toBe(true);
-        expect(submit).toHaveBeenCalledWith(arrowOn(5, 'w'));
+        expect(submit).toHaveBeenCalledWith(base);
         expect(handler.getPhase().phase).toBe('selecting');
     });
 
@@ -86,7 +99,7 @@ describe('MoveInputHandler', () => {
         expect(handler.selectableTargets().length).toBe(2);
     });
 
-    it('cancelSelection backs out of disambiguation', () => {
+    it('cancelSelection backs out of aiming', () => {
         const { handler } = makeHandler([arrowOn(5, 'b'), arrowOn(5, 'w')]);
         handler.selectTarget({ kind: 'slot', slotId: 5 });
         handler.cancelSelection();

@@ -14,6 +14,7 @@ interface PlayerPanelProps {
    *  survives turn changes and can be re-applied to the input filter). Falls back
    * to internal state when omitted */
   moveType?: string;
+  selectedAgent?: string;
   onAgentChange?: (color: PlayerColor, agent: string) => void;
   onMoveSelect?: (color: PlayerColor, moveType: string) => void;
 }
@@ -25,12 +26,13 @@ export default function PlayerPanel({
   isTurn,
   winners,
   moveType: moveTypeProp,
+  selectedAgent,
   onAgentChange,
   onMoveSelect,
 }: PlayerPanelProps) {
-  const [agent, setAgent] = useState<AgentType>('human-loc');
+  const [localAgent, setAgent] = useState<AgentType>('human-loc');
   const [internalMoveType, setInternalMoveType] = useState<string>('select');
-  // const [moveType, setMoveType] = useState<string>('select');
+  const agent = selectedAgent ?? localAgent;
   const moveType = moveTypeProp ?? internalMoveType;
 
   const winIndex = winners.indexOf(color);
@@ -53,6 +55,7 @@ export default function PlayerPanel({
       {/* Agent selector */}
       <select
         className="form-select"
+        aria-label={`${color} player`}
         value={agent}
         onChange={(e) => handleAgentChange(e.target.value)}
       >
@@ -61,7 +64,7 @@ export default function PlayerPanel({
         <option value="ai-random">Random Moves AI</option>
         <option value="ai-easy">Easy AI</option>
         <option value="ai-medium">Medium AI</option>
-        <option value="ai-hard" disabled>Hard AI (coming soon)</option>
+        <option value="ai-hard">Hard AI</option>
         <option value="ai-custom" disabled>Custom AI</option>
       </select>
 
@@ -108,6 +111,7 @@ function HumanControlPanel({
     <div className="player-controls">
       <select
         className="form-select"
+        aria-label={`${color} move type`}
         value={moveType}
         onChange={(e) => onMoveSelect(e.target.value)}
       >
