@@ -1,17 +1,7 @@
 """
-Finity RL - summarise the multi-seed comparison of the heuristic variants
-against random.
-
-    python tools/rl/python/summarize_seeds.py [--runs runs] [--threshold 0.90]
-
-Reads runs/h1-<condition>-random-1m-s<seed>/eval.csv for the conditions none,
-full, race-urgency and own, and prints, per run and per condition, how many
-steps each took to reach M0 (an evaluation score of at least 0.90 against
-random). Evaluations come every 50 iterations (51,200 steps), so a step
-count is accurate to about that. "first" is the first evaluation at or
-above the threshold; "stable" is the first from which every later evaluation
-also stays at or above it.
+Compare first and sustained score thresholds across seeded reward-shaping runs.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -25,6 +15,13 @@ NAME = re.compile(r"h1-(none|full|race-urgency|own)-random-1m-s(\d+)$")
 
 
 def read_eval(path: Path) -> dict[str, list[dict]]:
+    """
+    Group evaluation rows by opponent in file order.
+    Args:
+        path: Path to a run's eval.csv.
+    Returns:
+        Opponent names mapped to steps, scores and win counts.
+    """
     out: dict[str, list[dict]] = {}
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
@@ -32,7 +29,7 @@ def read_eval(path: Path) -> dict[str, list[dict]]:
                 {
                     "steps": int(row["env_steps"]),
                     "score": float(row["score"]),
-                    "wins": int(row["wins"])
+                    "wins": int(row["wins"]),
                 }
             )
     return out
@@ -40,8 +37,14 @@ def read_eval(path: Path) -> dict[str, list[dict]]:
 
 def milestone(rows: list[dict], threshold: float):
     """
-    (first, stable) step counts at which the score reaches `threshold`;
-    None if it never does."""
+    Locate the first threshold crossing and the first one sustained
+    through all later checks.
+    Args:
+        rows: Evaluation rows in chronological order.
+        threshold: Minimum qualifying score.
+    Returns:
+        First and sustained step counts, with None for an unreached milestone.
+    """
     first = next((r["steps"] for r in rows if r["score"] >= threshold), None)
     stable = None
     for i, r in enumerate(rows):
@@ -52,6 +55,15 @@ def milestone(rows: list[dict], threshold: float):
 
 
 def collect(runs_dir: Path, threshold: float) -> list[dict]:
+    """
+    Find named h1 runs with random-opponent evaluations and summarize
+    each seed.
+    Args:
+        runs_dir: Directory containing run subdirectories.
+        threshold: Random-opponent score target.
+    Returns:
+        Per-run milestone and final score dictionaries.
+    """
     found = []
     for d in sorted(runs_dir.iterdir()):
         m = NAME.match(d.name)
@@ -62,22 +74,41 @@ def collect(runs_dir: Path, threshold: float) -> list[dict]:
             continue
         rnd, easy = ev["random"], ev.get("easy", [])
         first, stable = milestone(rnd, threshold)
-        found.append({
-            "condition": m.group(1),
-            "seed": int(m.group(2)),
-            "first": first, "stable": stable,
-            "final_random": rnd[-1]["score"], "final_steps": rnd[-1]["steps"],
-            "final_easy": easy[-1]["score"] if easy else None,
-            "easy_wins": sum(r["wins"] for r in easy),
-        })
+        found.append(
+            {
+                "condition": m.group(1),
+                "seed": int(m.group(2)),
+                "first": first,
+                "stable": stable,
+                "final_random": rnd[-1]["score"],
+                "final_steps": rnd[-1]["steps"],
+                "final_easy": easy[-1]["score"] if easy else None,
+                "easy_wins": sum(r["wins"] for r in easy),
+            }
+        )
     return found
 
 
 def fmt(x) -> str:
+    """
+    Format a step count for a summary table.
+    Args:
+        x: Step count or None.
+    Returns:
+        Comma-grouped value or a dash for a missing count.
+    """
     return "-" if x is None else f"{x:,}"
 
 
 def main() -> None:
+    """
+    Print per-seed and per-condition milestones for runs selected on
+    the command line.
+    Returns:
+        None.
+    Raises:
+        SystemExit: No matching evaluation runs are available.
+    """
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--runs", default="runs")
     p.add_argument("--threshold", type=float, default=0.90)
@@ -92,11 +123,13 @@ def main() -> None:
 
     print(
         f"M0 = an evaluation score of at least {a.threshold:.2f} against "
-        f"random (100 games per check, every 51,200 steps)\n")
+        f"random (100 games per check, every 51,200 steps)\n"
+    )
     print(
         f"{'condition':<14}{'seed':>5}{'first M0':>12}{'stable M0':>12}"
         f"{'final vs random':>17}{'final vs Easy':>15}"
-        f"{'Easy wins (all checks)':>24}")
+        f"{'Easy wins (all checks)':>24}"
+    )
     for r in sorted(
         runs, key=lambda r: (CONDITIONS.index(r["condition"]), r["seed"])
     ):

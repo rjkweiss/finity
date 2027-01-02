@@ -1,16 +1,6 @@
 /**
- * Finity — Batch Record Builder / Join
- *
- * Joins a folder of BGA game logs to the scraped path-pattern file by game id
- * (log filename `<id>.txt` == the id before the HTML block in path_patterns).
- * For each game that has BOTH a log and a pattern, it builds a GameRecord,
- * validates the replay against the log's own orphan/winner annotations, and
- * (optionally) writes `<outDir>/<id>.json`.
- *
- * Usage:
- *   npx tsx tools/parsers/build-records.ts <logsDir> <patternsFile> [outDir]
- *
- * Programmatic: import { buildGameRecords } and use the returned summary.
+ * @file Join game logs with pattern data by ID, replay matched games and optionally write JSON
+ * records.
  */
 
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -20,7 +10,7 @@ import { parseGameLog } from './game-log-parser';
 import { parsePathPatterns } from './path-pattern-parser';
 import { toGameRecord } from './record-builder';
 import { validateReplay } from './replay-validator';
-import { strictReplay, StrictReplay } from '../selfplay/strict-replay';
+import { strictReplay } from '../selfplay/strict-replay';
 
 export interface BuildSummary {
     matched: string[];                                                  // had both log + pattern
@@ -33,6 +23,15 @@ export interface BuildSummary {
     patternOnly: string[];                                              // pattern present, no log
 }
 
+/**
+ * Check strict move reconstruction and compare outcomes with log annotations.
+ *
+ * @param logsDir - Directory of log files named by numeric ID with a .txt extension.
+ * @param patternsFile - HTML token dump keyed by game ID.
+ * @param outDir - Optional output directory. A strict replay can write a record even if annotation
+ *   checks fail.
+ * @returns Matched, validated, unmatched and problematic IDs with deviation details.
+ */
 export function buildGameRecords(
     logsDir: string,
     patternsFile: string,
@@ -68,7 +67,8 @@ export function buildGameRecords(
                 continue;
             }
             for (const d of strict.deviations) summary.deviations.push({ id, moveNumber: d.moveNumber, rule: d.rule });
-            const record = toGameRecord(game, pattern, { gameId: id, resolved: strict.moves, deviations: strict.deviations });            const report = validateReplay(game, pattern, undefined, strict.moves);
+            const record = toGameRecord(game, pattern, { gameId: id, resolved: strict.moves, deviations: strict.deviations });
+            const report = validateReplay(game, pattern, undefined, strict.moves);
             if (report.ok) summary.validated.push(id);
             else summary.invalid.push({ id, failures: report.failures });
             if (outDir) writeFileSync(join(outDir, `${id}.json`), JSON.stringify(record, null, 2));

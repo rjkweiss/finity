@@ -1,6 +1,8 @@
 """
-Generate deterministic episode plans and run resumable, offline matches
-against the real engine.
+Schedule reproducible offline matches and resume only when the plan, models
+and source fingerprints match.
+Source files, models and settings are fingerprinted before resumption. Choose
+a new output filename when any of those inputs change.
 """
 
 import argparse
@@ -18,10 +20,28 @@ SPLIT = json.loads((ROOT / "split.json").read_text())
 
 
 def flip(p):
+    """
+    Exchange both pattern colors.
+    Args:
+        p: Pattern of black and white indicators.
+    Returns:
+        Color-complemented pattern string.
+    """
     return "".join("b" if t == "w" else "w" for t in p)
 
 
 def schedule(a):
+    """
+    Create seeded training matchups or rotate a challenger through each
+    evaluation seat.
+    Args:
+        a: Parsed schedule and match options.
+    Returns:
+        Shuffled job specifications with patterns, players and budgets.
+    Raises:
+        ValueError: Exploration or solo scheduling is requested for an
+        unsupported split.
+    """
     if a.jitter and a.split != "train":
         raise ValueError("Reserve opening exploration for training.")
     profiles = a.profiles.split(",")
@@ -107,6 +127,13 @@ def schedule(a):
 
 
 def provenance(a):
+    """
+    Resolve worker settings and fingerprint relevant source and model files.
+    Args:
+        a: Parsed player profiles, model paths and overrides.
+    Returns:
+        Worker environment and metadata for safe resumption.
+    """
     root = ROOT.parents[1]
     packages = root / "packages"
     env = os.environ.copy()
@@ -155,6 +182,17 @@ def provenance(a):
 
 
 def execute(a, jobs):
+    """
+    Check or write a plan and run only its missing jobs unless planning alone.
+    Args:
+        a: Schedule, output and worker options.
+        jobs: Ordered game specifications.
+    Returns:
+        None.
+    Raises:
+        ValueError: The schedule or provenance differs from existing output or
+        no workers are available.
+    """
     path = Path(a.out)
     path.parent.mkdir(exist_ok=True, parents=True)
     plan = path.with_suffix(".plan")
@@ -203,6 +241,16 @@ def execute(a, jobs):
     begin = time.monotonic()
 
     def worker(i):
+        """
+        Feed queued jobs to one Node runner and synchronize output
+        across workers.
+        Args:
+            i: Worker index used for optional CPU affinity.
+        Returns:
+            None.
+        Raises:
+            RuntimeError: The runner stops before reporting a game.
+        """
         nonlocal count
         cmd = [
             "node",
@@ -270,6 +318,11 @@ def execute(a, jobs):
 
 
 def main():
+    """
+    Parse schedule options and plan or execute the requested matches.
+    Returns:
+        None.
+    """
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", required=True)
     p.add_argument("--name", default="selfplay")

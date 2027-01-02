@@ -1,20 +1,69 @@
 /**
- * Header — ported from original App.js header section.
- * Includes logo, title, nav tabs, player picker, and play controls.
+ * @file Provide playground navigation, player-count selection and game and history controls.
  */
 
 type View = 'play' | 'agents' | 'history' | 'lobby';
 
 interface HeaderProps {
   activeView: View;
+
+  /**
+   * Switch to a playground view.
+   *
+   * @param view - Destination tab.
+   * @returns No value.
+   */
   onNavigate: (view: View) => void;
+
+  /**
+   * Request a return to the starting game state.
+   *
+   * @returns No value.
+   */
   onReset?: () => void;
+
+  /**
+   * Return to live play and resume the turn loop.
+   *
+   * @returns No value.
+   */
   onPlay?: () => void;
+
+  /**
+   * Request a pause between turns.
+   *
+   * @returns No value.
+   */
   onPause?: () => void;
+
+  /**
+   * Advance one history position or request one live turn.
+   *
+   * @returns No value.
+   */
   onStep?: () => void;
   playerCount?: number;
+
+  /**
+   * Choose the size of the next table.
+   *
+   * @param n - New player count from two to four.
+   * @returns No value.
+   */
   onPlayerCountChange?: (n: 2 | 3 | 4) => void;
+
+  /**
+   * Pause and request the preceding history position.
+   *
+   * @returns No value.
+   */
   onStepBack?: () => void;
+
+  /**
+   * Return the board to the live position.
+   *
+   * @returns No value.
+   */
   onFastForward?: () => void;
 }
 
@@ -25,6 +74,12 @@ const NAV_ITEMS: { view: View; label: string }[] = [
   { view: 'lobby', label: 'Lobby' },
 ];
 
+/**
+ * Render navigation and any enabled table and playback controls.
+ *
+ * @param props - Current view, optional player count and navigation and play callbacks.
+ * @returns Header with logo, tabs, seat selector and transport buttons.
+ */
 export default function Header({
   activeView, onNavigate,
   onReset, onPlay, onPause, onStep,
@@ -107,10 +162,22 @@ export default function Header({
   );
 }
 
+/**
+ * Swap the control image while the mouse is down.
+ *
+ * @param props - Idle and pressed image URLs, accessible label and optional click callback.
+ * @returns Clickable image with a text alternative.
+ */
 function ControlButton({
   outlineImg, solidImg, alt, onClick,
 }: {
   outlineImg: string; solidImg: string; alt: string;
+
+  /**
+   * Dispatch the associated playback action.
+   *
+   * @returns No value.
+   */
   onClick?: () => void;
 }) {
   return (

@@ -1,14 +1,18 @@
-// Pixel -> BoardTarget resolution against the same geometry the renderer uses
-// (computeLayout in layout.ts). Rather than a pure geometric "what's under the
-// cursor", we snap a click to the nearest CURRENTLY-SELECTABLE target. That does two
-// things at once: it lets the player click near a highlighted target, and it sidesteps
-// the tight L/C/R slot spacing (only legal channels are candidates), which would
-// otherwise be near-impossible to click precisely.
+/**
+ * @file Resolve pointer coordinates against currently selectable board targets using the renderer's
+ * layout.
+ */
 
 import type { BoardTarget } from './moveInputHandler';
 import type { LayoutData } from './layout';
 
-/** Pixel position of a board target: station center, or slot midpoint. */
+/**
+ * Look up a station center or slot midpoint.
+ *
+ * @param target - Station or slot to locate.
+ * @param layout - Shared station and slot geometry for this board.
+ * @returns Pixel coordinates, or null if the target is absent from this layout.
+ */
 export function targetPixel(target: BoardTarget, layout: LayoutData): [number, number] | null {
     if (target.kind === 'station') {
         return layout.stationPositions[target.station] ?? null;
@@ -17,8 +21,14 @@ export function targetPixel(target: BoardTarget, layout: LayoutData): [number, n
 }
 
 /**
- * Nearest target to (x, y) among `candidates`, within `maxDist` pixels — or null.
- * Pass the currently-selectable targets so clicks snap to legal choices.
+ * Snap a pointer to the nearest visible candidate within a circular radius.
+ *
+ * @param x - Horizontal position in board pixels.
+ * @param y - Vertical position in board pixels.
+ * @param candidates - Currently selectable stations and slots.
+ * @param layout - Shared station and slot geometry for this board.
+ * @param maxDist - Inclusive maximum distance in pixels.
+ * @returns Closest eligible target, preferring the later one on ties, or null.
  */
 export function nearestTarget(
     x: number,

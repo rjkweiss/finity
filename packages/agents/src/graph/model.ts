@@ -1,4 +1,7 @@
-/** Dependency-free inference. Weights are row-major in exactly the order exported by PyTorch. */
+/**
+ * @file Run graph inference from row-major PyTorch exports using typed arrays in Node and the
+ * browser.
+ */
 import { ACTION, encode, encodeAction, GLOBAL, NODE, RELATIONS, STATIONS, VERSION, type Graph } from './features';
 import type { Evaluation } from '../search/evaluate';
 import type { Choice } from '../search/policy';
@@ -15,6 +18,15 @@ export interface Checkpoint {
     weights: Record<string, number[]>;
 }
 
+/**
+ * Validate a checkpoint array and convert it to single precision.
+ *
+ * @param data - Raw numeric array.
+ * @param length - Expected element count.
+ * @param key - Parameter name for error messages.
+ * @returns Packed Float32 values.
+ * @throws If the length is wrong or a weight is nonfinite or outside the accepted range.
+ */
 function read(data: number[], length: number, key: string) {
     if (!Array.isArray(data) || data.length !== length || !data.every(v => Number.isFinite(v) && Math.abs(v) < 1000)) {
         throw new Error('Invalid graph weights for ' + key);
@@ -25,12 +37,31 @@ function read(data: number[], length: number, key: string) {
 class Linear {
     private readonly weights: Float32Array;
     private readonly biases: Float32Array;
+
+    /**
+     * Load a dense layer's row-major weights and optional bias.
+     *
+     * @param w - Checkpoint tensors keyed by parameter name.
+     * @param key - Layer prefix before the weight and bias suffixes.
+     * @param width - Input feature count.
+     * @param height - Output feature count.
+     * @param bias - Whether to load a bias vector, true by default.
+     */
     constructor(w: Checkpoint['weights'], key: string, readonly width: number, readonly height: number, bias = true) {
         this.weights = read(w[key + '.weight'], width * height, key);
         this.biases = bias ? read(w[key + '.bias'], height, key) : new Float32Array(height);
     }
 
-    /** ReLU(Wx + b + residual). The residual is the first height elements of the input if present. */
+    /**
+     * Write rectified affine outputs, optionally adding a residual before rectification.
+     *
+     * @param x - Packed input features.
+     * @param from - Input element offset.
+     * @param dest - Output buffer.
+     * @param at - Destination element offset.
+     * @param residual - Add the first height input elements to the respective outputs.
+     * @returns No value.
+     */
     activate(x: Float32Array, from: number, dest: Float32Array, at: number, residual = false) {
         const { width, height, weights, biases } = this;
         for (let i = 0, k = 0; i < height; i++) {
@@ -40,6 +71,13 @@ class Linear {
         }
     }
 
+    /**
+     * Apply the first row of a bias-free prediction head.
+     *
+     * @param x - Feature vector.
+     * @param offset - First element to read, default zero.
+     * @returns Scalar dot product.
+     */
     dot(x: Float32Array, offset = 0) {
         let y = 0;
         for (let i = 0; i < this.width; i++) y += this.weights[i] * x[offset + i];
@@ -67,6 +105,12 @@ export class GraphModel {
     private readonly logit: Linear;
     private readonly scale: Float32Array;
 
+    /**
+     * Build a graph network from a full checkpoint.
+     *
+     * @param data - Exported dimensions, relation scales and learned tensors.
+     * @throws If the version, architecture, ablation flag or parameters are incompatible.
+     */
     constructor(data: Checkpoint) {
         const { hidden: h, layers, seats: s, policy: p, weights: w } = data;
         if (data.version !== VERSION || data.ablate !== false || typeof data.name !== 'string' ||
@@ -83,11 +127,22 @@ export class GraphModel {
         this.logit = new Linear(w, 'policy', p, 1, false);
     }
 
+    /**
+     * Encode a position and propagate station messages.
+     *
+     * @param e - Evaluation of the current position.
+     * @returns Per-seat logits and reusable station and seat features.
+     */
     forward(e: Evaluation): Embedding {
         return this.propagate(encode(e));
     }
 
-    /** Values are logits in engine seat order. A retired seat has no probability mass. */
+    /**
+     * Aggregate relation-specific messages and pool features for each seat.
+     *
+     * @param graph - Graph containing relation bits, node features and seat context.
+     * @returns Embeddings and seat-ordered logits with negative infinity for retired players.
+     */
     propagate({ edges, nodes, context }: Graph): Embedding {
         const h = this.input.height, n = context.length / GLOBAL;
         const total = n * STATIONS;
@@ -142,7 +197,14 @@ export class GraphModel {
         return { values, stations: x, seats };
     }
 
-    /** Score before any reordering. Rank is a feature, so callers must pass the static order. */
+    /**
+     * Run the action head with rank as an input feature.
+     *
+     * @param e - Evaluation of the current position.
+     * @param choices - Candidates in static priority order before any learned reordering.
+     * @param z - Matching precomputed embedding, computed on demand if omitted.
+     * @returns One unnormalized policy score per candidate, in input order.
+     */
     score(e: Evaluation, choices: readonly Choice[], z = this.forward(e)): number[] {
         const i = e.position.state.turnIndex;
         const h = this.input.height, width = this.seat.height;

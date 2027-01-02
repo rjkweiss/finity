@@ -1,4 +1,8 @@
-/** Describe actual search games without making new decisions. Usage in README.md. */
+/**
+ * @file Replay saved training-runner matches to measure repeat actions, threats, captures and
+ * development by player profile and phase.
+ */
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -12,6 +16,11 @@ interface RecordedGame extends Episode {
     players: string[];
 }
 
+/**
+ * Initialize a group of play-style counters.
+ *
+ * @returns Fresh zero-valued counters.
+ */
 function empty() {
     return {
         turns: 0, ring: 0, arrow: 0, reverse: 0, remove: 0, basePost: 0, blocker: 0,
@@ -25,6 +34,13 @@ const files = process.argv.slice(2);
 assert(files.length, 'Pass one or more .jsonl or .jsonl.gz game files from matches.py');
 let games = 0;
 
+/**
+ * Resolve saved legal indices and update the aggregate audit counters.
+ *
+ * @param g - Recorded episode with player labels and ending information.
+ * @returns No value.
+ * @throws If the game metadata, action indices or reconstructed outcome are inconsistent.
+ */
 function replay(g: RecordedGame) {
     const n = g.size;
     assert(g.players?.length === n);

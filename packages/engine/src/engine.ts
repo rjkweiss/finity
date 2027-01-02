@@ -1,9 +1,6 @@
 /**
- * Finity Game Engine — Core
- *
- * Pure consts only. No side effects, no DOM, no randomness.
- * Given the same inputs, always produces the same outputs.
- * applyMove returns a NEW state; it never mutates the input.
+ * @file Build game states, inspect pieces and resolve validated moves, including finishes, draws and
+ * repetition.
  */
 
 import type {
@@ -39,7 +36,6 @@ import {
     reachableStations,
     hasFullPath,
     fullPathStationCount,
-    bestPathStationCount,
     invalidatePathCache
 } from './path-analyzer';
 
@@ -64,9 +60,11 @@ export const DEFAULT_REPETITION_LIMIT = 3;
 // =============================================================
 
 /**
- * Create a new game from a config.
- * pathPattern must be provided (the engine doesn't generate randomness).
- * The caller is responsible for generating the path pattern.
+ * Initialize the board, turn order and first repetition count.
+ *
+ * @param config - Board size, ordered seats and optional repetition limit.
+ * @param pathPattern - Eight arrow colors in traversal order, supplied by the caller.
+ * @returns A version 1 state with the first seat to move.
  */
 export const createGame = (
     config: GameConfig,
@@ -97,7 +95,12 @@ export const createGame = (
 }
 
 /**
- * Create the initial board state with base posts and center rings.
+ * Set up active stations, starting pieces and all 72 slot records.
+ *
+ * @param stations - Station names for this topology.
+ * @param playerColors - Seat colors in turn order.
+ * @param startStations - Base locations indexed by seat.
+ * @returns A board with base posts, blockers and the initial center stack.
  */
 const createInitialBoard = (
     stations: StationName[],
@@ -170,15 +173,17 @@ const createInitialBoard = (
 // State Queries
 // =============================================================
 
-/** Get the color of the current player */
+/** Available indicators before drawing eight colors without replacement. */
 export const PATH_INDICATOR_SUPPLY: Readonly<Record<ArrowColor, number>> = { b: 6, w: 6 };
 
 /** Length of the path pattern drawn at setup */
 export const PATH_PATTERN_LENGTH = 8;
 
 /**
- * Draw the path pattern for a game - Indicators are drawn one at a time from a shared pool of six black and six
- * white, WITHOUT replacement.
+ * Draw eight colors by decrementing the available counts after each draw.
+ *
+ * @param rng - Independent samples in [0, 1). Defaults to Math.random.
+ * @returns An ordered pattern sampled without replacement from six of each color.
  */
 export const drawPathPattern = (rng: () => number = Math.random): ArrowColor[] => {
     const pool: Record<ArrowColor, number> = { ...PATH_INDICATOR_SUPPLY };
@@ -199,22 +204,42 @@ export const drawPathPattern = (rng: () => number = Math.random): ArrowColor[] =
     return pattern;
 };
 
-/** Get the color of the current player */
+/**
+ * Read the active seat from the turn index.
+ *
+ * @param state - A playing position with a valid turn index.
+ * @returns The color due to act.
+ */
 export const currentPlayer = (state: FinityGameState): PlayerColor => {
     return state.config.playerColors[state.turnIndex];
 }
 
-/** Check if the game is over */
+/**
+ * Read the terminal status flag.
+ *
+ * @param state - Current game position.
+ * @returns True when playStatus is over, regardless of the ending reason.
+ */
 export const isGameOver = (state: FinityGameState): boolean => {
     return state.playStatus === 'over';
 }
 
-/** Get the ring count on a station */
+/**
+ * Count the occupied ring openings.
+ *
+ * @param station - Station whose three openings to inspect.
+ * @returns The number of rings from zero to three.
+ */
 export const stationRingCount = (station: StationState): number => {
     return station.rings.filter(r => r !== null).length;
 }
 
-/** Get the topmost opening size on a station */
+/**
+ * Scan openings from small to large.
+ *
+ * @param station - Station receiving a possible ring.
+ * @returns The first free size, or null for a full stack.
+ */
 export const topmostOpening = (
     station: StationState
 ): 's' | 'm' | 'l' | null => {
@@ -225,7 +250,12 @@ export const topmostOpening = (
     return null; // station is full
 }
 
-/** Which color controls a station (highest/innermost piece)? */
+/**
+ * Resolve control in base-post, small, medium, large order.
+ *
+ * @param station - Station whose high point to inspect.
+ * @returns The controlling color, or null for an empty station.
+ */
 export const stationControlledBy = (
     station: StationState
 ): PlayerColor | null => {
@@ -237,7 +267,14 @@ export const stationControlledBy = (
     return null;
 }
 
-/** Does the color occupy the high point on a station? */
+/**
+ * Check station control, giving a base post precedence over rings.
+ *
+ * @param state - Current game position.
+ * @param color - Player claiming the high point.
+ * @param stationName - Station to inspect.
+ * @returns True if the specified color controls the station, false for an absent station.
+ */
 export const occupiesHighPoint = (
     state: FinityGameState,
     color: PlayerColor,
@@ -253,21 +290,36 @@ export const occupiesHighPoint = (
     return false;
 }
 
-/** Get all arrows currently on the board */
+/**
+ * Collect placed arrows in slot order.
+ *
+ * @param state - Current game position.
+ * @returns References to the arrows in the position.
+ */
 export const getAllArrows = (state: FinityGameState): ArrowState[] => {
     return state.board.slots
         .filter(s => s.contains?.type === 'arrow')
         .map(s => s.contains as ArrowState);
 }
 
-/** Get all blockers currently on the board */
+/**
+ * Collect placed blockers in slot order.
+ *
+ * @param state - Current game position.
+ * @returns References to the blockers in the position.
+ */
 export const getAllBlockers = (state: FinityGameState): BlockerState[] => {
     return state.board.slots
         .filter(s => s.contains?.type === 'blocker')
         .map(s => s.contains as BlockerState);
 }
 
-/** Get all rings on the board */
+/**
+ * Collect rings, including any at the center.
+ *
+ * @param state - Current game position.
+ * @returns Copies of ring records annotated with their station names.
+ */
 export const getAllRings = (
     state: FinityGameState
 ): (RingState & { station: StationName })[] => {
@@ -282,12 +334,23 @@ export const getAllRings = (
     return rings;
 }
 
-/** Count arrows on the board */
+/**
+ * Count slots containing arrows.
+ *
+ * @param state - Current game position.
+ * @returns Total number of black and white arrows on the board.
+ */
 export const arrowCount = (state: FinityGameState): number => {
     return state.board.slots.filter(s => s.contains?.type === 'arrow').length;
 }
 
-/** Count rings for a color */
+/**
+ * Count one player's rings across all stations.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose pieces or turn status to check.
+ * @returns Total rings of the requested color, including the center.
+ */
 export const ringCount = (state: FinityGameState, color: PlayerColor): number => {
     let count = 0;
     for (const station of Object.values(state.board.stations)) {
@@ -298,7 +361,14 @@ export const ringCount = (state: FinityGameState, color: PlayerColor): number =>
     return count;
 }
 
-/** Get outgoing arrows from a station of a specific color */
+/**
+ * Find placed arrows leaving a station with the required color.
+ *
+ * @param state - Current game position.
+ * @param stationName - Origin station.
+ * @param arrowColor - Required black or white step.
+ * @returns Matching arrows, or an empty list for an unknown origin.
+ */
 export const outArrows = (
     state: FinityGameState,
     stationName: StationName,
@@ -308,8 +378,8 @@ export const outArrows = (
     const stationSlots = STATION_SLOTS[stationName];
     if (!stationSlots) return arrows;
 
-    for (const [_neighbor, channels] of Object.entries(stationSlots)) {
-        for (const [_channel, slotId] of Object.entries(channels as Record<string, number>)) {
+    for (const channels of Object.values(stationSlots)) {
+        for (const slotId of Object.values(channels as Record<string, number>)) {
             const slot = state.board.slots[slotId];
             if (
                 slot.contains?.type === 'arrow' &&
@@ -328,7 +398,15 @@ export const outArrows = (
 // Move Validation Helpers
 // =============================================================
 
-/** Check if placing in a slot would violate first-move restrictions */
+/**
+ * Enforce the first-turn restriction around opposing bases.
+ *
+ * @param state - Current game position.
+ * @param slotId - Proposed destination slot.
+ * @param playerColor - Player about to place the piece.
+ * @param moveType - Arrows also test interference with slots incident to an opposing base.
+ * @returns True on later turns or when this placement passes the opening restriction.
+ */
 export const canBlockSlot = (
     state: FinityGameState,
     slotId: number,
@@ -348,8 +426,8 @@ export const canBlockSlot = (
             const stationSlots = STATION_SLOTS[stationName];
             if (!stationSlots) continue;
 
-            for (const [_neighbor, channels] of Object.entries(stationSlots)) {
-                for (const [_ch, sId] of Object.entries(channels as Record<string, number>)) {
+            for (const channels of Object.values(stationSlots)) {
+                for (const sId of Object.values(channels as Record<string, number>)) {
                     if (sId === slotId) return false;
                     if (moveType === 'arrow') {
                         const interferences = getSlotInterferences(sId);
@@ -363,7 +441,15 @@ export const canBlockSlot = (
     return true;
 }
 
-/** Check if an arrow is redundant (same color+direction in a neighbor slot) */
+/**
+ * Check parallel slots on the same station pair.
+ *
+ * @param state - Current game position.
+ * @param slotId - Proposed arrow slot.
+ * @param toStation - Arrow destination.
+ * @param arrowColor - Proposed black or white color.
+ * @returns True if a neighboring arrow already has this color and destination.
+ */
 export const isRedundant = (
     state: FinityGameState,
     slotId: number,
@@ -390,7 +476,10 @@ export const isRedundant = (
 // =============================================================
 
 /**
- * Copy exactly what a move can change; share everything it can't
+ * Copy the board containers and player lists a turn may modify.
+ *
+ * @param state - Pre-move state to preserve.
+ * @returns A working state that shares unchanged piece and history records.
  */
 const cloneForMove = (
     state: FinityGameState
@@ -417,8 +506,12 @@ const cloneForMove = (
 };
 
 /**
- * Apply a move to the game state.
- * Returns a new FinityGameState. The input is NOT modified.
+ * Resolve an already legal move, timestamp it and update the turn and outcome.
+ *
+ * @param state - Position before the action, left unchanged.
+ * @param move - An action selected from legalMoves for the active seat. This function does not check
+ *   legality.
+ * @returns A new state with updated history, hash and draw bookkeeping.
  */
 export const applyMove = (
     state: FinityGameState,
@@ -490,6 +583,13 @@ export const applyMove = (
 // Internal Mutation Helpers (operate on the cloned state)
 // =============================================================
 
+/**
+ * Fill the slot and mark interfering slots blocked.
+ *
+ * @param state - Mutable working state for this move.
+ * @param arrow - Directed arrow including its slot.
+ * @returns No value.
+ */
 const placeArrow = (state: FinityGameState, arrow: ArrowState): void => {
     const slot = state.board.slots[arrow.slotId];
     slot.contains = { ...arrow };
@@ -502,7 +602,12 @@ const placeArrow = (state: FinityGameState, arrow: ArrowState): void => {
 }
 
 /**
- * sweepOrphans pass false when this removal is one half of a compound move (arrow reversal).
+ * Free the slot and clear its interference flags.
+ *
+ * @param state - Mutable working state for this move.
+ * @param arrow - Placed arrow identifying the slot.
+ * @param sweepOrphans - Whether to clear unsupported rings now. Pass false during a reversal.
+ * @returns No value.
  */
 const removeArrow = (
     state: FinityGameState,
@@ -522,6 +627,14 @@ const removeArrow = (
     if (sweepOrphans) reevaluateRingSupport(state);
 }
 
+/**
+ * Fill the size-specific opening when available and reset the draw clock.
+ *
+ * @param state - Mutable working state for this move.
+ * @param ring - Owner and size of the ring.
+ * @param move - Placement carrying the destination station.
+ * @returns No value.
+ */
 const placeRing = (
     state: FinityGameState,
     ring: RingState,
@@ -544,25 +657,35 @@ const placeRing = (
     state.turnsSinceRingChange = 0;
 }
 
-const removeRing = (
-    state: FinityGameState,
-    stationName: StationName,
-    size: 's' | 'm' | 'l'
-): void => {
-    const station = state.board.stations[stationName];
-    const sizeIndex = size === 's' ? 0 : size === 'm' ? 1 : 2;
-    station.rings[sizeIndex] = null;
-    state.turnsSinceRingChange = 0;
-}
-
+/**
+ * Empty a blocker's source slot.
+ *
+ * @param state - Mutable working state for this move.
+ * @param blocker - Blocker identifying the occupied slot.
+ * @returns No value.
+ */
 const removeBlocker = (state: FinityGameState, blocker: BlockerState): void => {
     state.board.slots[blocker.slotId].contains = null;
 }
 
+/**
+ * Copy a blocker into its destination slot.
+ *
+ * @param state - Mutable working state for this move.
+ * @param blocker - Blocker with the new slot ID.
+ * @returns No value.
+ */
 const placeBlockerInSlot = (state: FinityGameState, blocker: BlockerState): void => {
     state.board.slots[blocker.slotId].contains = { ...blocker };
 }
 
+/**
+ * Move the player's base and recheck ring support for every seat.
+ *
+ * @param state - Mutable working state for this move.
+ * @param move - Base owner and destination station.
+ * @returns No value.
+ */
 const moveBasePost = (state: FinityGameState, move: BasePostMove): void => {
     // Remove base post from current station
     for (const station of Object.values(state.board.stations)) {
@@ -579,6 +702,12 @@ const moveBasePost = (state: FinityGameState, move: BasePostMove): void => {
     reevaluateRingSupport(state);
 }
 
+/**
+ * Sweep every player's disconnected rings after a structural change.
+ *
+ * @param state - Mutable working state for this move.
+ * @returns No value.
+ */
 const reevaluateRingSupport = (state: FinityGameState): void => {
     // Check all players for orphaned rings
     for (const color of state.config.playerColors) {
@@ -586,6 +715,13 @@ const reevaluateRingSupport = (state: FinityGameState): void => {
     }
 }
 
+/**
+ * Remove a player's unreachable non-center rings and reset the clock on removal.
+ *
+ * @param state - Mutable working state for this move.
+ * @param color - Owner whose support paths to traverse.
+ * @returns No value.
+ */
 const clearOrphans = (state: FinityGameState, color: PlayerColor): void => {
     // A ring is "orphaned" when its station can no longer be reached by any legal
     // path from the player's base post. Removing an arrow, reversing one, or
@@ -609,6 +745,12 @@ const clearOrphans = (state: FinityGameState, color: PlayerColor): void => {
 // Turn Management
 // =============================================================
 
+/**
+ * Resolve finishes and deadlock, then find the next eligible seat or set the terminal index.
+ *
+ * @param state - Mutable working state for this move.
+ * @returns No value.
+ */
 const advanceTurn = (state: FinityGameState): void => {
     checkVictory(state);
 
@@ -626,64 +768,30 @@ const advanceTurn = (state: FinityGameState): void => {
     }
 }
 
+/**
+ * Check whether a seat has left the turn rotation.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose pieces or turn status to check.
+ * @returns True for a winner or a defaulted player.
+ */
 export const isFinished = (state: FinityGameState, color: PlayerColor): boolean =>
     state.winners.includes(color) || state.defaulted.includes(color);
 
-/** Players still taking turns. */
+/**
+ * Filter the original turn order to seats still eligible to play.
+ *
+ * @param state - Current game position.
+ * @returns Active colors in seating order.
+ */
 export const continuingPlayers = (state: FinityGameState): PlayerColor[] =>
     state.config.playerColors.filter((c) => !isFinished(state, c));
 
 /**
- * The shared tiebreak - Ranks players by distinct stations covered on their
- * best path, then by rings on the board. Returns ordered groups; a group with
- * more than one member is a genuine tie and stays level rather than being
- * broken arbitrarily.
- */
-const rankByTiebreak = (
-    state: FinityGameState,
-    players: PlayerColor[],
-    metric: (state: FinityGameState, color: PlayerColor) => number
-): PlayerColor[][] => {
-    const scored = players.map((color) => ({
-        color,
-        distinct: metric(state, color),
-        rings: ringCount(state, color),
-    })).sort((x, y) => (y.distinct - x.distinct) || (y.rings - x.rings));
-
-    const groups: PlayerColor[][] = [];
-    for (const entry of scored) {
-        const top = groups[groups.length - 1];
-        const prev = top ? scored[scored.findIndex((s) => s.color === top[0])] : null;
-        if (prev && prev.distinct === entry.distinct && prev.rings === entry.rings) {
-            top.push(entry.color);
-        } else {
-            groups.push([entry.color]);
-        }
-    }
-
-    return groups;
-}
-
-/**
- * Final standings: finishers in order, then remaining players by tiebreak,
- *  then defaulters last.
- */
-const buildRanking = (state: FinityGameState): PlayerColor[][] => {
-    const ranking: PlayerColor[][] = state.winners.map((w) => [w]);
-
-    const rest = state.config.playerColors.filter(
-        (c) => !state.winners.includes(c) && !state.defaulted.includes(c)
-    );
-    if (rest.length > 0) {
-        ranking.push(...rankByTiebreak(state, rest, bestPathStationCount));
-    }
-    if (state.defaulted.length > 0) ranking.push([...state.defaulted]);
-
-    return ranking;
-}
-
-/**
- * Count this position and void the game if it has now occurred `repetitionLimit` times.
+ * Count the board without its side to move and end play at the configured repetition threshold.
+ *
+ * @param state - Mutable working state for this move.
+ * @returns No value.
  */
 const recordPosition = (state: FinityGameState): void => {
     const key = boardHash(state);
@@ -697,6 +805,12 @@ const recordPosition = (state: FinityGameState): void => {
     }
 };
 
+/**
+ * Rank new finishers by distinct stations and ring count, then check the ring-change clock.
+ *
+ * @param state - Mutable working state for this move.
+ * @returns No value.
+ */
 const checkVictory = (state: FinityGameState): void => {
     // A single move can complete paths for more than one player at once, because bridges are shared resources
     // simultaneous completions must be ranked rather than pushed in player order

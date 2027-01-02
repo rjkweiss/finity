@@ -1,10 +1,16 @@
-// Browser-only half of record export: triggers a .json download. Serialization,
-// filenames, and import validation live in @finity/recorder (DOM-free)
+/**
+ * @file Download a game record in the browser using the recorder's JSON and filename conventions.
+ */
 
 import type { GameRecord } from '@finity/engine';
 import { recordFileName, recordToJson } from '@finity/recorder';
 
-/** Trigger a .json download of the record */
+/**
+ * Create a temporary object URL, trigger a JSON download and release the URL.
+ *
+ * @param record - Completed or in-progress game snapshot.
+ * @returns No value.
+ */
 export function downloadGameRecord(record: GameRecord): void {
     const blob = new Blob([recordToJson(record)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);

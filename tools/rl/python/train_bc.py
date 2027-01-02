@@ -1,32 +1,11 @@
 """
-Finity RL - imitation learning (behaviour cloning): train the policy network
-to copy a teacher's moves.
-
-Run from the repo root:
-
-    python tools/rl/python/train_bc.py \
-        --name bc-medium-v1 --data data/imitation/medium-v1 --epochs 10
-
-It trains the same network the PPO learner uses (MaskedActorCritic), so the
-result plugs straight into `train_ppo.py --init-from runs/<name>/final.pt`
-(RL on top of imitation) and into `export_policy.py` (play it in the app).
-
-The actor learns the teacher's move (cross-entropy over the legal moves only);
-the critic learns the game's outcome from the mover's side, on examples whose
-outcome is a real result, so RL can start with a sensible value.
-
-Data comes from tools/rl/export-imitation.ts (format in its header);
-several --data directories are merged. Validation positions come from whole
-games that are never trained on. Strength is measured with the same
-paired-seat evaluation as the PPO runs, against random, Easy and Medium
-by default.
-
-Outputs in runs/<name>/: config.json, metrics.csv (one row per epoch),
-eval.csv (same columns as PPO's, with
-`iteration` = epoch and `env_steps` = training examples seen), final.pt,
-best.pt (best validation accuracy). Every tensor operation runs on MPS
-(default), with a CPU fallback only where MPS does not exist.
+Train and validate a masked policy by behavior cloning from exported two-player
+decisions. The learnable network is compatible with train_ppo.py --init-from.
+Evaluation uses whole held-out games for prediction metrics and paired engine
+matches for play.
 """
+
+
 from __future__ import annotations
 
 import argparse
@@ -53,6 +32,10 @@ ARCHS = ("mlp",)  # "graph" is the next step
 
 @dataclass
 class BCConfig:
+    """
+    Collect dataset, network, optimization and evaluation settings
+    for a cloning run.
+    """
     name: str = "bc"
     data: list = field(default_factory=list)
     seed: int = 1
@@ -78,6 +61,14 @@ class BCConfig:
     out_dir: str = "runs"
 
     def validate(self) -> None:
+        """
+        Check input data, architecture and positive training dimensions.
+
+        Returns:
+            None.
+        Raises:
+            ValueError: Required datasets or valid settings are missing.
+        """
         if not self.data:
             raise ValueError("give at least one --data directory")
         if self.arch not in ARCHS:
@@ -97,6 +88,17 @@ METRIC_FIELDS = [
 
 
 def tensors(data: ImitationData, idx: np.ndarray, device):
+    """
+    Move selected examples and labels to the training device.
+
+    Args:
+        data: Loaded imitation dataset.
+        idx: Row indices to read in order.
+        device: PyTorch device for this computation.
+
+    Returns:
+        Observation, mask, action, outcome and value-weight tensors.
+    """
     return (
         torch.as_tensor(data.obs(idx), device=device),
         torch.as_tensor(data.masks(idx), device=device),
@@ -107,6 +109,20 @@ def tensors(data: ImitationData, idx: np.ndarray, device):
 
 
 def losses(model, obs, mask, action, outcome, weight):
+    """
+    Compute teacher cross-entropy and a weighted value regression objective.
+
+    Args:
+        model: Masked actor-critic network.
+        obs: Batch of observation tensors, one row per decision.
+        mask: Boolean tensor with true at legal action IDs.
+        action: Teacher action IDs.
+        outcome: Outcome labels per example.
+        weight: Value supervision weights.
+
+    Returns:
+        Masked logits, policy loss and weighted value loss.
+    """
     logits = model.masked_logits(obs, mask)
     policy_loss = F.cross_entropy(logits, action)
     value = model.value(obs)
@@ -119,8 +135,26 @@ def losses(model, obs, mask, action, outcome, weight):
 
 @torch.no_grad()
 def validate(
-    model, data: ImitationData, idx: np.ndarray, device, batch: int = 4096
+    model,
+    data: ImitationData,
+    idx: np.ndarray,
+    device,
+    batch: int = 4096
 ) -> dict:
+    """
+    Evaluate held-out decisions in batches without gradients.
+
+    Args:
+        model: Masked actor-critic network.
+        data: Loaded imitation dataset.
+        idx: Validation row indices.
+        device: PyTorch device for this computation.
+        batch: Maximum validation batch size.
+
+    Returns:
+        Policy loss, top-one and top-three accuracy and weighted value error,
+        with NaNs for an empty split.
+    """
     model.eval()
     n, pl, top1, top3, vse, vw = 0, 0.0, 0, 0, 0.0, 0.0
     for start in range(0, len(idx), batch):
@@ -157,6 +191,19 @@ def validate(
 
 
 def train(cfg: BCConfig) -> Path:
+    """
+    Fit the policy, save checkpoints and optionally evaluate through
+    the engine.
+
+    Args:
+        cfg: Cloning run configuration.
+
+    Returns:
+        Directory containing run settings, metrics and checkpoints.
+
+    Raises:
+        ValueError: Dataset normalization and configured move cap differ.
+    """
     cfg.validate()
     device = pick_device(cfg.device)
     run_dir = Path(cfg.out_dir) / cfg.name
@@ -211,6 +258,16 @@ def train(cfg: BCConfig) -> Path:
     }
 
     def save(path: Path, epoch: int) -> None:
+        """
+        Write model weights and training metadata for reuse by PPO.
+
+        Args:
+            path: Destination checkpoint file.
+            epoch: Completed training epoch.
+
+        Returns:
+            None.
+        """
         torch.save(
             {
                 "model": model.state_dict(),
@@ -239,6 +296,16 @@ def train(cfg: BCConfig) -> Path:
         evals.writeheader()
 
         def evaluate(epoch: int) -> None:
+            """
+            Log paired games against configured opponents when evaluation
+            is enabled.
+
+            Args:
+                epoch: Epoch associated with these scores.
+
+            Returns:
+                None.
+            """
             nonlocal eval_env
             if cfg.eval_pairs <= 0:
                 return
@@ -298,8 +365,8 @@ def train(cfg: BCConfig) -> Path:
                     )
                     optimizer.step()
                     schedule.step()
-                    pl_sum += float(policy_loss) * len(idx)
-                    vl_sum += float(value_loss) * len(idx)
+                    pl_sum += policy_loss.item() * len(idx)
+                    vl_sum += value_loss.item() * len(idx)
                     correct += int((logits.argmax(dim=1) == action).sum())
                     seen += len(idx)
                 examples_seen += seen
@@ -349,6 +416,15 @@ def train(cfg: BCConfig) -> Path:
 
 
 def parse_args(argv=None) -> BCConfig:
+    """
+    Parse command-line settings for behavior cloning.
+
+    Args:
+        argv: Optional argument list, defaulting to the process arguments.
+
+    Returns:
+        BCConfig populated from arguments and defaults.
+    """
     parser = argparse.ArgumentParser(
         description="Behaviour cloning for Finity: copy a teacher's moves."
     )

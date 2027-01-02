@@ -1,38 +1,9 @@
 /**
- * Finity Game Engine — Race distance
+ * @file Price eight-step walk templates by required arrows and rings, considering optional base
+ * relocation and route fragility.
  *
- * How many moves does a player still need to complete a path, if nobody
- * interferes? This is the quantity the whole strategy is built on, so it is
- * computed exactly over route templates rather than by a shortest-path
- * relaxation:
- *
- *   A route is a walk of 8 steps from a start station to the centre that
- *   follows the board's adjacency and never enters the centre early. On the
- *   2-player board there are 492-622 such walks per start station, so every
- *   one of them can be priced.
- *
- *   Price of a walk =
- *       for each DISTINCT (from, to, colour) step it needs
- *           0  an arrow already does it
- *           1  the same colour points the other way and the walk does not need
- *              that arrow as it stands (one reversal)
- *           1  an open slot in that station pair (one placement)
- *           2  a slot taken by an arrow the walk does not use (remove + place)
- *     + for each intermediate station: max(0, visits - my rings there)
- *       (infeasible if that exceeds the free ring positions, or if the station
- *        is my own base post station, where rings cannot be placed)
- *
- * The ring term counts one ring per VISIT, which is what the rules require
- * (layered.ts charges at most one per station and so reports 0 for positions
- * that are still a ring or two short).
- *
- * raceDistance() also tries every legal base-post relocation: moving the base
- * onto a station that already holds a stack is the largest single-move gain in
- * the human games (3-4 moves at once), and two of the sixteen BGA games were
- * won by it. Relocation is priced as 1 move plus the distance from the new
- * station, after removing the rings the relocation would orphan.
- *
- * Distance 0 coincides with hasFullPath on every position of the BGA corpus.
+ * Price each distinct directed crossing once and each intermediate station visit separately. A
+ * relocated plan adds one move and accounts for newly orphaned rings.
  */
 
 import type { FinityGameState, PlayerColor, StationName } from './types';
@@ -59,6 +30,12 @@ interface BoardIndex {
 
 const BOARD_CACHE = new Map<string, BoardIndex>();
 
+/**
+ * Build or reuse an index for the active station set.
+ *
+ * @param state - Current game position.
+ * @returns Compact station indices, center and adjacency for this board.
+ */
 const boardIndex = (state: FinityGameState): BoardIndex => {
     const names = (Object.keys(state.board.stations) as StationName[]).slice().sort();
     const key = names.join(',');
@@ -103,6 +80,14 @@ interface WalkTable {
 
 const WALK_CACHE = new Map<string, WalkTable>();
 
+/**
+ * Cache the walks that reach the center on step eight.
+ *
+ * @param bi - Active board index.
+ * @param start - Starting station index.
+ * @param pattern - Required arrow colors in traversal order.
+ * @returns Flattened station, visit and distinct arrow requirements for the pattern.
+ */
 const walkTable = (bi: BoardIndex, start: number, pattern: readonly string[]): WalkTable => {
     const key = `${bi.names.join(',')}|${start}|${pattern.join('')}`;
     const hit = WALK_CACHE.get(key);
@@ -110,6 +95,12 @@ const walkTable = (bi: BoardIndex, start: number, pattern: readonly string[]): W
 
     const walks: number[][] = [];
     const path = [start];
+
+    /**
+     * Append each eligible walk and its requirements to the shared table buffers.
+     *
+     * @returns No value.
+     */
     const dfs = (): void => {
         const k = path.length - 1;
         if (k === STEPS) {
@@ -180,6 +171,13 @@ interface ArrowFacts {
     readonly arrows: Int8Array;
 }
 
+/**
+ * Index the board's current bridge resources for route pricing.
+ *
+ * @param state - Current game position.
+ * @param bi - Active board index.
+ * @returns Directional arrow counts and available channel information.
+ */
 const arrowFacts = (state: FinityGameState, bi: BoardIndex): ArrowFacts => {
     const n = bi.n;
     const dir = new Int8Array(n * n * 2);
@@ -212,6 +210,14 @@ interface RingFacts {
     readonly free: Int8Array;
 }
 
+/**
+ * Count owned and free ring openings at every active station.
+ *
+ * @param state - Current game position.
+ * @param bi - Active board index.
+ * @param color - Owner whose rings contribute.
+ * @returns Parallel arrays of owned rings and vacant openings.
+ */
 const ringFacts = (state: FinityGameState, bi: BoardIndex, color: PlayerColor): RingFacts => {
     const have = new Int8Array(bi.n);
     const free = new Int8Array(bi.n);
@@ -230,6 +236,15 @@ const ringFacts = (state: FinityGameState, bi: BoardIndex, color: PlayerColor): 
  * holding their base post (their control there is permanent), 0 otherwise.
  */
 export const BASE_STEP_WEIGHT = 3;
+
+/**
+ * Weight the danger of entering a station controlled by a rival.
+ *
+ * @param state - Current game position.
+ * @param bi - Active board index.
+ * @param color - Player planning the route.
+ * @returns Per-station penalties with extra weight for opposing bases and zero at the center.
+ */
 const foreignControl = (state: FinityGameState, bi: BoardIndex, color: PlayerColor): Uint8Array => {
     const out = new Uint8Array(bi.n);
     bi.names.forEach((name, i) => {
@@ -308,6 +323,20 @@ interface PriceResult {
     objectiveWalk: number;
 }
 
+/**
+ * Evaluate feasible walks and track cheap alternatives and robust objectives.
+ *
+ * @param bi - Active board index.
+ * @param table - Precomputed walks from the proposed origin.
+ * @param af - Available directional arrows and channels.
+ * @param have - Owned ring counts by station.
+ * @param free - Unfilled ring openings by station.
+ * @param foreign - Exposure weights for opponent-controlled destinations.
+ * @param start - Proposed base index.
+ * @param bound - Initial upper bound on the best cost.
+ * @param slack - Extra cost allowed for near-best walks.
+ * @returns Best cost within the bound, tie counts, fragility, candidates and objective.
+ */
 const priceWalks = (
     bi: BoardIndex,
     table: WalkTable,
@@ -516,6 +545,16 @@ const priceWalks = (
     return { best, bestCount, compactCount, fragility, near, objective, objectiveWalk };
 };
 
+/**
+ * Expand a packed walk into a named route.
+ *
+ * @param bi - Mapping from station indices to names.
+ * @param table - Packed walk data.
+ * @param w - Walk index in the table.
+ * @param cost - Total cost including any base move.
+ * @param relocated - Whether a base move precedes this walk.
+ * @returns Nine stations with cost and relocation status.
+ */
 const toRoute = (bi: BoardIndex, table: WalkTable, w: number, cost: number, relocated: boolean): PricedRoute => {
     const stations: StationName[] = [];
     for (let j = 0; j < 9; j++) stations.push(bi.names[table.stations[w * 9 + j]]);
@@ -523,9 +562,14 @@ const toRoute = (bi: BoardIndex, table: WalkTable, w: number, cost: number, relo
 };
 
 /**
- * Route summary for `color`. `slack` keeps routes up to that many moves worse
- * than the best (used to decide which moves are relevant); `relocation`
- * switches the base-post relocation check on (default) or off.
+ * Compare direct and relocated routes without simulating an opponent.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose routes to assess.
+ * @param slack - Extra moves allowed for retained alternatives, default zero.
+ * @param relocation - Whether to consider a base move, enabled by default.
+ * @returns Best cost, alternative walks, vulnerability and robust objective. Missing routes use
+ *   NO_ROUTE.
  */
 export const routeSummary = (
     state: FinityGameState,
@@ -614,6 +658,12 @@ export const routeSummary = (
     return { fromBase: direct.best, distance, relocateTo, bestCount, compactCount, fragility: fragility === 99 ? 0 : fragility, objective, objectiveRoute, routes };
 };
 
-/** Moves to complete a path, counting rings per visit and base relocation. */
+/**
+ * Estimate unopposed completion cost including possible relocation.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose routes to assess.
+ * @returns Number of moves or NO_ROUTE (99) when no walk qualifies.
+ */
 export const raceDistance = (state: FinityGameState, color: PlayerColor): number =>
     routeSummary(state, color, 0, true).distance;

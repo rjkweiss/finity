@@ -1,3 +1,8 @@
+/**
+ * @file Coordinate search budgets, transposition reuse, legal fallbacks and lazy child expansion for
+ * the built-in players.
+ */
+
 import { applyMove, DEFAULT_REPETITION_LIMIT, isGameOver, legalMoves } from '@finity/engine';
 import type { FinityGameState, MoveAction, PlayerColor } from '@finity/engine';
 import { DEFAULT_WEIGHTS, evaluatePosition, type Evaluation, type Weights } from './evaluate';
@@ -54,13 +59,48 @@ export interface SearchOptions {
 }
 // Hard supplies learned priors and position scores to the same two search implementations.
 export interface SearchGuide {
+    /**
+     * Apply the guide's preferences to the current ordering.
+     *
+     * @param e - Evaluation of the current position.
+     * @param choices - Legal choices with handcrafted priorities.
+     * @param ply - Half-moves from the root.
+     * @returns Choices in proposed exploration order.
+     */
     order(e: Evaluation, choices: Choice[], ply: number): Choice[];
+
+    /**
+     * Adjust a two-player evaluation for the root seat.
+     *
+     * @param e - Evaluation of the current position.
+     * @param hero - Root seat index.
+     * @param base - Unguided score difference.
+     * @returns Guided estimate of the root player's lead.
+     */
     advantage(e: Evaluation, hero: number, base: number): number;
+
+    /**
+     * Adjust one player's multiplayer race estimate.
+     *
+     * @param e - Evaluation of the current position.
+     * @param seat - Seat index in original play order.
+     * @param base - Heuristic strength with any turn bonus.
+     * @returns Guided strength for this seat.
+     */
     strength(e: Evaluation, seat: number, base: number): number;
     /** A specific root opening already earned a prior. Avoid counting a second station preference. */
     readonly skipStationPrior?: boolean;
     readonly threatCost: number;
     readonly rescueLoss?: boolean;
+
+    /**
+     * Price a repeated attempt using the positions on both sides of a move.
+     *
+     * @param before - Evaluation before the action.
+     * @param after - Evaluation of the resulting position.
+     * @param choice - Action and priority under consideration.
+     * @returns Guide adjustment for the candidate.
+     */
     retry(before: Evaluation, after: Evaluation, choice: Choice): number;
 }
 type Algorithm = 'minimax' | 'mcts';
@@ -105,6 +145,18 @@ export interface SearchResult<A extends Algorithm = 'minimax'> {
 }
 export const DEFAULT_SEARCH_MS = 1200;
 export const STOP = Symbol('budget exhausted');
+
+/**
+ * Validate a numeric search parameter.
+ *
+ * @param name - Parameter label for errors.
+ * @param value - Number to check.
+ * @param min - Inclusive lower bound.
+ * @param max - Inclusive upper bound.
+ * @param integer - Whether to require an integer, true by default.
+ * @returns Validated input value.
+ * @throws RangeError for a nonfinite or out-of-bounds value or a forbidden fraction.
+ */
 export function checkRange(name: string, value: number, min: number, max: number, integer = true) {
     if (!Number.isFinite(value) || (integer && !Number.isInteger(value)) || value < min || value > max) {
         throw new RangeError(`Invalid ${name}: ${value}`);
@@ -120,6 +172,16 @@ export class Budget<A extends Algorithm = Algorithm> {
     readonly signal?: AbortSignal;
     readonly maxNodes: number;
     private readonly positions = new Map<string, Evaluation>();
+
+    /**
+     * Start a search, validate its limits and save the first legal move as a fallback.
+     *
+     * @param root - Live position with at least two active seats.
+     * @param algorithm - Search family governing budget defaults.
+     * @param o - Time, work, cancellation and heuristic settings.
+     * @param guide - Optional policy and value adjustments.
+     * @throws If the signal has fired, a limit is invalid or the root lacks a playable turn.
+     */
     constructor(readonly root: FinityGameState, algorithm: A, o: SearchOptions, readonly guide?: SearchGuide) {
         this.basePressure = o.basePressure ?? DEFAULT_BASE_PRESSURE;
         this.signal = o.signal;
@@ -153,6 +215,13 @@ export class Budget<A extends Algorithm = Algorithm> {
         };
     }
     readonly moves: MoveAction[];
+
+    /**
+     * Poll cancellation and the elapsed time budget.
+     *
+     * @returns No value.
+     * @throws The abort reason or STOP when time has expired.
+     */
     check = () => {
         this.signal?.throwIfAborted();
         if (performance.now() >= this.deadline) {
@@ -160,10 +229,13 @@ export class Budget<A extends Algorithm = Algorithm> {
             throw STOP;
         }
     };
+
     /**
-     * Transpositions may reuse only board features. Never cache legal moves,
-     * draw counters, repetition results or tree bounds under a board-only key.
-     * Pattern, weights and defaulted seats are constant during one search.
+     * Cache board features by hash and winners within this search. Keep history, draw counters, legal
+     * moves and bounds out of the cache.
+     *
+     * @param state - Position with the root's pattern, weights and defaulted seats.
+     * @returns Seat assessments bound to the supplied state.
      */
     evaluate(state: FinityGameState): Evaluation {
         const key = state.zobristHash + '/' + state.winners.join(',');
@@ -177,6 +249,13 @@ export class Budget<A extends Algorithm = Algorithm> {
         this.positions.set(key, evaluation);
         return evaluation;
     }
+
+    /**
+     * Consume a node after checking time and work limits.
+     *
+     * @returns No value.
+     * @throws The abort reason or STOP on budget exhaustion.
+     */
     count() {
         this.check();
         if (this.result.stats.nodes >= this.maxNodes) {
@@ -185,15 +264,37 @@ export class Budget<A extends Algorithm = Algorithm> {
         }
         this.result.stats.nodes++;
     }
+
+    /**
+     * Record the elapsed wall time in milliseconds.
+     *
+     * @returns Current recommendation and statistics.
+     */
     finish() {
         this.result.stats.elapsedMs = performance.now() - this.start;
         return this.result;
     }
+
+    /**
+     * Replace the recommendation and reset the line to one action.
+     *
+     * @param move - New root move.
+     * @param score - Score to store, default zero.
+     * @returns No value.
+     */
     select(move: MoveAction, score = 0) {
         this.result.move = move;
         this.result.score = score;
         this.result.line = [move];
     }
+
+    /**
+     * Check for an immediate win and initialize the root move order.
+     *
+     * @param winScore - Score assigned to an immediate win.
+     * @returns Evaluation and ordered options, or undefined when a winning or forced choice is
+     *   already set.
+     */
     prepare(winScore: number) {
         this.check();
         const e = evaluatePosition(this.root, this.weights, this.basePressure);
@@ -211,18 +312,36 @@ export class Budget<A extends Algorithm = Algorithm> {
         return { e, choices };
     }
 }
-/** Keep play from ever reaching an invalid turn after forfeits. */
+
+/**
+ * Check whether play has ended or fewer than two seats can continue.
+ *
+ * @param s - Position including winners and forfeits.
+ * @returns True if the search should stop expanding this state.
+ */
 export function settled(s: FinityGameState) {
     return isGameOver(s) || s.winners.length + s.defaulted.length >= s.config.playerColors.length - 1;
 }
-/** The configured threshold can differ from the usual three occurrences. */
+
+/**
+ * Compare recorded position counts with the configured repetition limit.
+ *
+ * @param s - Position with occurrence counts and the game's limit.
+ * @returns True if a single recurrence could trigger a void.
+ */
 export function repetitionRisk(s: FinityGameState) {
     const limit = s.config.repetitionLimit ?? DEFAULT_REPETITION_LIMIT;
     return limit > 0 && (limit === 1 || Object.values(s.positionCounts ?? {}).some(n => n >= limit - 1));
 }
+
 /**
- * Test whether this move literally awards the next finish, or lets the next
- * player take it on their turn. Other seats are not assumed to cooperate.
+ * Check for a repetition, an award to another seat or a verified immediate reply.
+ *
+ * @param before - Position before the candidate.
+ * @param after - Position after playing it.
+ * @param e - Lazy evaluation of the resulting position.
+ * @param clock - Search budget polled while checking replies.
+ * @returns True if one of these outcomes is found.
  */
 export function concedes(before: FinityGameState, after: FinityGameState, e: () => Evaluation, clock: Budget) {
     if (after.endReason === 'repetition') return true;
@@ -237,12 +356,33 @@ export function concedes(before: FinityGameState, after: FinityGameState, e: () 
 export class Node {
     private evaluation?: Evaluation;
     private readonly children = new Map<MoveAction, Node>();
+
+    /**
+     * Bind a node to its full move history and shared search budget.
+     *
+     * @param state - Position represented by this node.
+     * @param clock - Search-wide limits and counters.
+     * @param e - Optional precomputed evaluation.
+     */
     constructor(readonly state: FinityGameState, readonly clock: Budget, e?: Evaluation) {
         this.evaluation = e;
     }
+
+    /**
+     * Evaluate this node on first access.
+     *
+     * @returns Cached assessment of this exact position.
+     */
     get eval() {
         return this.evaluation ??= this.clock.evaluate(this.state);
     }
+
+    /**
+     * Apply an action once per move object for this parent.
+     *
+     * @param choice - Legal action with its selection priority.
+     * @returns New or cached child sharing the search budget.
+     */
     play(choice: Choice) {
         const old = this.children.get(choice.move);
         if (old) {

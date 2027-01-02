@@ -1,3 +1,5 @@
+# Verify main pushes and pull requests on Node 20, then retain the passing client bundle for seven days.
+
 name: CI
 
 on:

@@ -1,11 +1,22 @@
-/** Optional local import of complete, standard browser games. Never invoked during play. */
+/**
+ * @file Verify complete standard browser games and convert them to compact, player-name-free
+ * training episodes.
+ */
+
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { applyMove, currentPlayer, DEFAULT_REPETITION_LIMIT, legalMoves } from '@finity/engine';
 import { parseGameRecord } from '@finity/recorder';
 import { outcome, start, type Episode } from './records';
 
-/** Emit only the anonymous trajectory to first place, after verifying the entire record. */
+/**
+ * Check seat order, legal moves and final state before retaining the trajectory through first place.
+ *
+ * @param text - Serialized version 1 game record.
+ * @param imitate - Mark all seats as imitation targets when true, default false.
+ * @returns Episode of legal indices with the verified first-place or draw result.
+ * @throws If the record is incomplete, nonstandard, illegal or inconsistent with replay.
+ */
 export function convertRecord(text: string, imitate = false): Episode {
     const { initialState: initial, config, moves, pathPattern, result } = parseGameRecord(text);
     assert(result && ['path_complete', 'forced_draw'].includes(result.reason), 'Need an engine finish or draw');

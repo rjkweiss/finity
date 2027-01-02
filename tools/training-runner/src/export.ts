@@ -1,4 +1,8 @@
-/** Replay compact trajectories and emit shared features before training. No search calls. */
+/**
+ * @file Replay compact episodes into binary graph training examples with sampled candidate lists and
+ * a checked manifest.
+ */
+
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
@@ -36,8 +40,13 @@ let rows = 0, games = 0, skipped = 0, moves = 0, duplicates = 0;
 const bySize: Record<number, number> = { 2: 0, 3: 0, 4: 0 };
 const seen = new Set<string>();
 
-// All top 20 proposals, the actual target, then a uniform sample from the tail.
-// The trainer corrects the sampled denominator using its inclusion probability.
+/**
+ * Keep the leading actions and target, then sample remaining ranks without replacement.
+ *
+ * @param count - Number of legal actions.
+ * @param target - Target rank in the ordered action list.
+ * @returns Chosen ranks and log correction for randomly sampled negatives.
+ */
 function sample(count: number, target: number) {
     const ids = Array.from({ length: Math.min(count, KEEP) }, (_, i) => i);
     if (target >= KEEP) ids.push(target);
@@ -51,6 +60,13 @@ function sample(count: number, target: number) {
     return { ids, correction: remaining.length > need ? Math.log(remaining.length / need) : 0 };
 }
 
+/**
+ * Verify and replay one unique trajectory, writing eligible rows for finishes and forced draws.
+ *
+ * @param g - Episode with legal indices and optional separate search recommendations.
+ * @returns No value.
+ * @throws If the split, action indices or claimed outcome disagree with replay.
+ */
 function consume(g: Episode) {
     const { size, pattern, indices, winner, recommendations, reason } = g;
     assert(split[opt.split!].includes(family(pattern)), 'Split conflict at ' + pattern);

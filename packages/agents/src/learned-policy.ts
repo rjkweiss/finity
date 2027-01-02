@@ -1,22 +1,6 @@
 /**
- * Finity — learned policy: the weights file format and the forward pass.
- *
- * The network trained in tools/rl/python is a small MLP (431 -> 256 -> 256 -> 448, tanh), about 290,000
- * numbers. At that size a plain loop in TypeScript takes well under a millisecond per move, so the browser needs
- * no ONNX runtime, no WebAssembly and no bundler setup: tools/rl/python/export_policy.py writes the weights to a
- * JSON file and this file reads them back. Nothing here depends on the engine, so it is easy to test.
- *
- * File layout ("finity-mlp-v1"):
- *   {
- *     "format": "finity-mlp-v1",
- *     "encodingVersion": 1,            // must equal ENCODING_VERSION in rl-encoding.ts
- *     "obsDim": 431, "actionCount": 448, "maxMoves": 300,
- *     "layers": [ { "nin": 431, "nout": 256, "w": "<base64>", "b": "<base64>" }, ... ],
- *     "meta": { ... },                 // run name, training steps, and so on; informational
- *     "fixtures": [ { "obs": [...], "logits": [...] } ]   // PyTorch's own answers, for the parity test
- *   }
- * "w" is the weight matrix row by row, [nout][nin], as little-endian float32 in base64 (PyTorch's own layout for
- * nn.Linear). Every layer except the last is followed by tanh; the last is linear and gives one logit per action.
+ * @file Decode exported feed-forward policy weights and score or sample legal actions without a
+ * training runtime.
  */
 
 export const LEARNED_FORMAT = 'finity-mlp-v1';
@@ -45,7 +29,12 @@ export interface LearnedPolicy {
     fixtures: LearnedFixture[];
 }
 
-/** Decode base64 little-endian float32 (works in browsers and Node). */
+/**
+ * Decode packed little-endian weights in Node or the browser.
+ *
+ * @param base64 - Base64-encoded parameter bytes.
+ * @returns Float32 values in export order.
+ */
 export function decodeFloat32(base64: string): Float32Array {
     const bin = atob(base64);
     if (bin.length % 4 !== 0) throw new Error(`float32 data is ${bin.length} bytes, not a multiple of 4`);
@@ -57,13 +46,23 @@ export function decodeFloat32(base64: string): Float32Array {
     return out;
 }
 
-/** Check and decode a parsed JSON weights file. Throws a message that says what is wrong. */
+/**
+ * Validate the export format and decode the dense layers.
+ *
+ * @param raw - Parsed JSON value from a policy export.
+ * @returns Policy weights and the encoder metadata needed for inference.
+ * @throws If the format, shapes or payloads are inconsistent.
+ */
 export function parsePolicy(raw: unknown): LearnedPolicy {
-    const r = raw as Record<string, any> | null;
+    type EncodedPolicy = Omit<LearnedPolicy, 'layers'> & {
+        format: string;
+        layers: { nin: number; nout: number; w: string; b: string }[];
+    };
+    const r = raw as EncodedPolicy | null;
     if (!r || r.format !== LEARNED_FORMAT) throw new Error(`not a ${LEARNED_FORMAT} weights file`);
     if (!Array.isArray(r.layers) || r.layers.length < 1) throw new Error('weights file has no layers');
 
-    const layers: LearnedLayer[] = r.layers.map((l: any, i: number) => {
+    const layers: LearnedLayer[] = r.layers.map((l, i) => {
         const w = decodeFloat32(l.w);
         const b = decodeFloat32(l.b);
         if (w.length !== l.nin * l.nout) throw new Error(`layer ${i}: ${w.length} weights, expected ${l.nin} x ${l.nout}`);
@@ -87,7 +86,13 @@ export function parsePolicy(raw: unknown): LearnedPolicy {
     };
 }
 
-/** The network's raw output: one logit per action index. */
+/**
+ * Run the policy network without masking its outputs.
+ *
+ * @param policy - Decoded network parameters.
+ * @param obs - Encoded observation matching the policy input width.
+ * @returns One unnormalized score per action ID.
+ */
 export function logits(policy: LearnedPolicy, obs: ArrayLike<number>): Float32Array {
     if (obs.length !== policy.obsDim) throw new Error(`observation has ${obs.length} values, network expects ${policy.obsDim}`);
     let a: ArrayLike<number> = obs;
@@ -106,7 +111,14 @@ export function logits(policy: LearnedPolicy, obs: ArrayLike<number>): Float32Ar
     return a as Float32Array;
 }
 
-/** The legal action with the highest logit; the lowest index wins a tie. */
+/**
+ * Find the best score among allowed actions.
+ *
+ * @param l - Logits indexed by action ID.
+ * @param legal - Nonempty list of allowed IDs.
+ * @returns First maximum in legal order, the lowest ID when sorted.
+ * @throws If the legal list is empty.
+ */
 export function pickGreedy(l: ArrayLike<number>, legal: readonly number[]): number {
     if (legal.length === 0) throw new Error('no legal actions to choose from');
     let best = legal[0];
@@ -114,7 +126,16 @@ export function pickGreedy(l: ArrayLike<number>, legal: readonly number[]): numb
     return best;
 }
 
-/** Draw a legal action from softmax(logits / temperature), restricted to the legal actions. */
+/**
+ * Sample a temperature-scaled softmax over the mask.
+ *
+ * @param l - Logits indexed by action ID.
+ * @param legal - Nonempty list of allowed IDs.
+ * @param temperature - Positive divisor applied to logits.
+ * @param rand - Generator producing fractions in [0, 1).
+ * @returns A legal action ID drawn from the normalized scores.
+ * @throws If the legal list is empty.
+ */
 export function sampleLegal(l: ArrayLike<number>, legal: readonly number[], temperature: number, rand: () => number): number {
     if (legal.length === 0) throw new Error('no legal actions to choose from');
     let max = -Infinity;

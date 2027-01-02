@@ -1,25 +1,33 @@
 #!/usr/bin/env bash
-# Finity RL: step 3 of the route to a competitive learned agent.
-#
-#   A. more Medium games (3,000 against Medium, 1,500 against Easy, 1,500 against weighted random), new seeds
-#   B. export them, and train a new 512 copy on all the data (old and new)
-#   C. pick the copy that scores best against Medium (Easy breaks a tie)
-#   D. RL on top of it against a pool of Easy and Medium, 1,000,000 steps, no shaping
-#   E. zip the results
-#
-# Run from the repo root with the .venv active and the Mac plugged in (best overnight):
-#     caffeinate -i bash tools/rl/run_round3.sh
-# About 4 hours (estimate: about 70 minutes of games, 5 of training, 2 to 3 hours of RL). Safe to stop and start
-# again: finished steps are skipped.
+# Expand the Round 3 teacher dataset and fine-tune the chosen clone against a mixed opponent pool.
+# Partial matches are replaced.
+# Run from the repository root. Check tools/rl/README.md and the output paths before starting.
 
 set -u -o pipefail
 ROOT=data/imitation
 SHARDS="${SHARDS:-4}"
 mkdir -p "$ROOT/records" runs
+
+# Print a timestamped progress heading.
+# Arguments: $1 identifies the current stage.
+# Returns: Exit status of the final echo.
 step() { echo; echo "=== $(date '+%H:%M:%S')  $1"; }
+
+# Count JSON record filenames directly in one directory.
+# Arguments: $1 is the record directory.
+# Returns: Prints the count and tolerates an empty or missing directory.
 count() { ls "$1" 2>/dev/null | grep -c '\.json$' || true; }
+
+# Check for the named run's final checkpoint.
+# Arguments: $1 is the run name.
+# Returns: Zero if runs/$1/final.pt exists as a file, nonzero otherwise.
 done_run() { [ -f "runs/$1/final.pt" ]; }
 
+# Skip a complete dataset or replace its partial records and launch sharded matches.
+# Arguments: $1 names the dataset, $2 and $3 are agent specs, $4 is the game count and $5 is the
+#   seed.
+# Returns: Zero on normal completion even when fewer records than requested were written. Inspect
+#   the shard logs.
 play() {   # play NAME SPEC_A SPEC_B GAMES SEED
     local name=$1 a=$2 b=$3 games=$4 seed=$5 dir="$ROOT/records/$1"
     if [ "$(count "$dir")" -ge "$games" ]; then echo "skip $name: $(count "$dir") games already recorded"; return; fi

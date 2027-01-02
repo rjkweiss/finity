@@ -1,4 +1,8 @@
-/** Export a frozen station graph and every legal action for a four-player policy head. */
+/**
+ * @file Export a frozen graph embedding and complete legal action lists for four-player response
+ * policy fitting.
+ */
+
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
@@ -51,9 +55,21 @@ const model = defaultModel();
 const bytes = readFileSync('packages/agents/src/graph/checkpoint.json');
 const { hidden, seats } = JSON.parse(bytes.toString()) as { hidden: number; seats: number };
 const width = seats + 2 * hidden + ACTION;
+
+/**
+ * Fingerprint exported bytes.
+ *
+ * @param b - Exact byte buffer to identify.
+ * @returns Hexadecimal SHA-256 digest.
+ */
 const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
-// These human-readable names are diagnostics. Only the numeric matrix goes into the network.
+/**
+ * Label an action for inspection of the response dataset.
+ *
+ * @param m - Engine action to display.
+ * @returns Compact piece, station or slot notation.
+ */
 function name(m: MoveAction) {
     const x = m.pieceToAdd ?? m.pieceToRemove!;
     if (x.type === 'ring') return x.size + m.station;
@@ -66,6 +82,17 @@ function name(m: MoveAction) {
     return op + x.fromStation + '>' + x.toStation + x.color + '#' + x.slotId;
 }
 
+/**
+ * Pack all legal actions in priority order with parent scores and endpoint features.
+ *
+ * @param s - Position before the selected move.
+ * @param legal - Full engine action list for this turn.
+ * @param key - Position identifier shared across continuations.
+ * @param pattern - Episode's pattern string.
+ * @param history - Legal move indices leading to this state.
+ * @returns Sample containing history, labels, action groups, features and legal indices.
+ * @throws If ordering fails to preserve the legal move set.
+ */
 function encode(s: FinityGameState, legal: MoveAction[], key: string, pattern: string, history: number[]) {
     const p = s.turnIndex;
     const e = evaluatePosition(s);

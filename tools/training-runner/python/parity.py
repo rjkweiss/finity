@@ -1,6 +1,6 @@
 """
-Compare the deployed TypeScript code with PyTorch on recorded positions,
-including all moves.
+Check TypeScript and PyTorch graph predictions on identical positions and
+legal moves.
 """
 
 import argparse
@@ -19,6 +19,17 @@ DEFAULT = ROOT.parents[1] / "packages/agents/src/graph/checkpoint.json"
 
 @torch.no_grad()
 def compare(path):
+    """
+    Run the TypeScript probe and compare all seat and candidate logits.
+    Args:
+        path: Full graph checkpoint path.
+    Returns:
+        Position and action counts with maximum absolute value
+        and policy errors.
+    Raises:
+        AssertionError: Samples are absent, values are nonfinite or
+        absolute error reaches 0.0001.
+    """
     model = StationNet.load_json(path).eval()
     torch.set_num_threads(1)
     command = ["node", "--import", "tsx", "src/probe.ts", str(path)]
@@ -57,7 +68,14 @@ def compare(path):
 
 def assemble(path, head):
     """
-    An opening head is valid only on the encoder that supplied its features.
+    Merge a specialist action head only after verifying its parent bytes.
+    Args:
+        path: Parent checkpoint path.
+        head: Opening head JSON path.
+    Returns:
+        Full checkpoint dictionary with the head's name and action tensors.
+    Raises:
+        ValueError: The parent digest or expected parameter names disagree.
     """
     data = path.read_bytes()
     hint = json.loads(head.read_text())

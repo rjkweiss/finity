@@ -1,3 +1,8 @@
+/**
+ * @file Adapt the experimental two-player minimax implementation to the player interface for direct
+ * use.
+ */
+
 import { currentPlayer, type FinityGameState, type MoveAction, type PlayerColor } from '@finity/engine';
 import { MoveAbortedError, type MoveContext, type PlayerAgent } from '../interface';
 import { minimax } from './minimax';
@@ -12,8 +17,23 @@ export class CompetitiveMinimaxAgent implements PlayerAgent {
     readonly author = 'Finity';
     readonly description = 'Two-player alpha-beta with path planning and verified tactical finishes.';
 
+    /**
+     * Set the experimental duel player's search options.
+     *
+     * @param options - Limits and evaluation settings. Omitting the argument selects a 1,200 ms
+     *   budget.
+     */
     constructor(private readonly options: Omit<SearchOptions, 'signal'> = { timeMs: 1200 }) { }
 
+    /**
+     * Validate the active duel seat and run the experimental minimax search.
+     *
+     * @param color - Requested active seat.
+     * @param state - Current duel position.
+     * @param ctx - Zero-based move index and abort signal supplied by the orchestrator.
+     * @returns Promise of the chosen engine action.
+     * @throws Rejects a wrong seat, mismatched topology or cancelled turn.
+     */
     async move(color: PlayerColor, state: FinityGameState, ctx: MoveContext): Promise<MoveAction> {
         const { signal } = ctx;
         if (signal.aborted) throw new MoveAbortedError(signal.reason);

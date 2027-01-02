@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Finity RL: all the open runs, one after another, then one zip to send back.
-#
-# Run from the repo root with the .venv active and the Mac plugged in:
-#     caffeinate -i bash tools/rl/run_queue.sh
-# Takes roughly 100 minutes. Do not run anything else heavy meanwhile (it distorts the timings).
-# A step that fails prints FAILED and the queue carries on with the next one.
+# Run a historical queue of policy checks and PPO comparisons. Review legacy weight names and output
+# paths before use.
+# Run from the repository root. Check tools/rl/README.md and the output paths before starting.
 
 set -u -o pipefail
 mkdir -p runs/ladder
+
+# Print a timestamped progress heading.
+# Arguments: $1 identifies the current stage.
+# Returns: Exit status of the final echo.
 step() { echo; echo "=== $(date '+%H:%M:%S')  $1"; }
+
+# Launch one PPO run and report failures while continuing the queue.
+# Arguments: All positional arguments are passed through to train_ppo.py.
+# Returns: Trainer status on success or the failure message command's status on error.
 train() { python tools/rl/python/train_ppo.py "$@" || echo "FAILED: train_ppo $*"; }
 
 step "A. 400-game confirmation of M0 for the own network (about 2 min)"
@@ -34,6 +39,10 @@ train --name h1-race-urgency-random-1m-s1 --opponents random --shaping race-urge
 
 step "F. three held-out Medium variants against Medium (about 15 min)"
 rm -f runs/ladder/m-*-vs-medium.jsonl
+
+# Play a legacy variant against Medium and append a ladder result file.
+# Arguments: $1 is the agent spec and $2 names the JSONL output without the extension.
+# Returns: Match status on success or the failure message command's status on error.
 runv() { npx tsx tools/selfplay/selfplay.ts --a "$1" --b medium --games 100 --seed 1 --out "runs/ladder/$2.jsonl" || echo "FAILED: F $2"; }
 runv "minimax:timeMs=1000,maxDepth=2,w.urgency=0,label=m-nourgency" m-nourgency-vs-medium
 runv "minimax:timeMs=1000,maxDepth=2,w.objective=0,label=m-noobjective" m-noobjective-vs-medium

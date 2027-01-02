@@ -1,3 +1,8 @@
+/**
+ * @file Verify a duel finish by the mover's following turn against every legal response and retain a
+ * replayable line.
+ */
+
 import {
     applyMove, currentPlayer, legalMoves, type FinityGameState, type MoveAction,
 } from '@finity/engine';
@@ -13,11 +18,24 @@ export interface FinishCheck {
     /** Legal move indices for following the exact same line in a replay. */
     indices: number[];
 }
-const same = (a: MoveAction, b: MoveAction) => JSON.stringify(a) === JSON.stringify(b);
+
 /**
- * Exact, bounded two-player test. The only source of actions and outcomes is
- * the rules engine. A single defending reply refutes the claim, but the
- * attacker may use a different finishing move against each legal reply.
+ * Compare actions using their serialized field order.
+ *
+ * @param a - Previous finishing move.
+ * @param b - Current legal action.
+ * @returns True for identical JSON representations.
+ */
+const same = (a: MoveAction, b: MoveAction) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Test an immediate or next-turn win, allowing a different finish against each reply.
+ *
+ * @param state - Live duel before the proposed action.
+ * @param legalIndex - Zero-based index in legalMoves for this state.
+ * @param check - Budget check that can interrupt the search.
+ * @returns Status, checked counts and an example line or refutation.
+ * @throws If the duel is inactive, the index is invalid or a live child has no replies.
  */
 export function checkForcedFinish(state: FinityGameState, legalIndex: number, check?: () => void): FinishCheck {
     check?.();
@@ -28,6 +46,13 @@ export function checkForcedFinish(state: FinityGameState, legalIndex: number, ch
     const hero = currentPlayer(state);
     const move = legalMoves(state)[legalIndex];
     if (!Number.isInteger(legalIndex) || !move) throw new RangeError('Invalid legal move index');
+
+    /**
+     * Exclude repetitions when testing for first place.
+     *
+     * @param s - Resulting duel state.
+     * @returns True if the original mover has won.
+     */
     const wins = (s: FinityGameState) => s.winners[0] === hero && s.endReason !== 'repetition';
     const after = applyMove(state, move);
     const result: FinishCheck = {
@@ -54,6 +79,13 @@ export function checkForcedFinish(state: FinityGameState, legalIndex: number, ch
         // rechecked for legality and for the actual result on this board.
         const moves = child.playStatus === 'playing' ? legalMoves(child) : [];
         const preferred = hint ? moves.findIndex(m => same(m, hint!)) : -1;
+
+        /**
+         * Try one finishing action and update the proof's work counter.
+         *
+         * @param i - Legal move index after the defense.
+         * @returns True when this response wins for the attacker.
+         */
         const finish = (i: number) => {
             if ((result.finishingMovesChecked & 15) === 0) check?.();
             result.finishingMovesChecked++;

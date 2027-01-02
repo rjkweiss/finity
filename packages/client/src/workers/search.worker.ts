@@ -1,9 +1,7 @@
-// Runs the built-in search agents, including graph inference, off the main thread. The agent
-// instance persists for the worker's lifetime, so anything it accumulates across
-// moves survives between turns. Cancellation is NOT done via the abort signal here:
-// the search loop is synchronous and the worker is single-threaded, so a posted
-// "abort" message would only be seen after the search finished anyway. The main
-// thread cancels by terminating the worker (see WorkerSearchAgent).
+/**
+ * @file Serve built-in move and inspection requests in a dedicated worker. The main thread cancels
+ * synchronous search by terminating this worker.
+ */
 
 import { createBuiltinAgent, inspectPosition, type PlayerAgent } from '@finity/agents';
 import type { WorkerRequest, WorkerResponse } from './searchProtocol';
@@ -11,17 +9,43 @@ import type { WorkerRequest, WorkerResponse } from './searchProtocol';
 // Minimal structural typing keeps this file compiling under the client's DOM lib
 // without pulling in the conflicting "webworker" lib.
 type WorkerScope = {
+    /**
+     * Receive a typed request from the owning page.
+     *
+     * @param e - Incoming worker event.
+     * @returns No value.
+     */
     onmessage: ((e: MessageEvent<WorkerRequest>) => void) | null;
+
+    /**
+     * Post a typed response to the owning page.
+     *
+     * @param msg - Readiness, result, inspection or error message.
+     * @returns No value.
+     */
     postMessage: (msg: WorkerResponse) => void;
 };
 const scope = self as unknown as WorkerScope;
 
 let agent: PlayerAgent | null = null;
 
+/**
+ * Dispatch an incoming worker message without blocking event delivery on its promise.
+ *
+ * @param e - Message event carrying a worker request.
+ * @returns No value.
+ */
 scope.onmessage = (e) => {
     void handle(e.data);
 };
 
+/**
+ * Initialize the persistent player, inspect a position or request one move.
+ *
+ * @param msg - Typed command from the main thread.
+ * @returns Promise resolving after posting the result or a request error. Initialization failures
+ *   reject.
+ */
 async function handle(msg: WorkerRequest): Promise<void> {
     if (msg.kind === 'init') {
         agent = createBuiltinAgent(msg.difficulty, msg.playerCount, msg.seed);

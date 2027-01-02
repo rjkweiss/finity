@@ -1,21 +1,9 @@
 /**
- * Finity Game Engine — Anti-kingmaker restrictions (3 & 4 player games only)
+ * @file Limit arrow changes and blocker placement by trailing players when at least three seats
+ * remain active.
  *
- *
- * Rulebook - "For 3&4 player games only":
- *
- *   "In a 3 or 4 person game, any player whose longest partial path falls more
- *    than 2 points behind the length of 2 or more other players' partial paths
- *    is subject to anti-kingmaker restrictions. This player's arrow placement,
- *    arrow reversal, and blocker placement moves are restricted to slots
- *    immediately adjacent to stations with the player's own markers (rings or
- *    base post)."
- *
- * What the rule does NOT restrict: ring placement, base-post
- * relocation, arrow removal, and blocker removal are all untouched. A
- * restricted player can still make progress; they just cannot reach across the
- * board to meddle.
- *
+ * When two other players are more than two crossings ahead, the affected placements and reversals
+ * must touch a station marked by the player.
  */
 
 import type { FinityGameState, MoveAction, PlayerColor, StationName } from './types';
@@ -29,14 +17,18 @@ export const KINGMAKER_GAP = 2;
 export const KINGMAKER_MIN_LEADERS = 2;
 
 /**
- * Is `color` currently subject to anti-kingmaker restrictions?
- * Always false in 2-player games — the rule is explicitly 3-4 player only.
+ * Compare supported path lengths of the remaining players.
+ *
+ * @param state - Current game position.
+ * @param color - Player subject to the restriction check.
+ * @returns True if at least three are active and two leaders exceed this player by more than two
+ *   crossings.
  */
 export const isKingmakerRestricted = (
     state: FinityGameState,
     color: PlayerColor,
 ): boolean => {
-    // only players still in the game counts (3+ players) is when kingmaker is active
+    // Apply restrictions only while at least three players remain active.
     const players = state.config.playerColors.filter(
         (c) => !state.winners.includes(c) && !state.defaulted.includes(c)
     );
@@ -55,11 +47,11 @@ export const isKingmakerRestricted = (
 }
 
 /**
- * The set of slot ids a restricted player may place an arrow in, reverse an
- * arrow in, or move a blocker into.
+ * Collect all slots touching a player's base or rings.
  *
- * A slot qualifies when either of the two stations it connects carries one of
- * the player's rings or their base post.
+ * @param state - Current game position.
+ * @param color - Player subject to the restriction check.
+ * @returns Slot IDs adjacent to at least one owned marker.
  */
 export const kingmakerAllowedSlots = (
     state: FinityGameState,
@@ -86,9 +78,10 @@ export const kingmakerAllowedSlots = (
 }
 
 /**
- * Which move categories the restriction applies to. Deliberately narrow:
- * ring placement, base-post relocation, arrow removal, and blocker removal
- * are NOT restricted by the printed rule.
+ * Classify the action by the piece being added.
+ *
+ * @param move - Candidate move to classify.
+ * @returns True for an arrow placement, reversal or blocker relocation.
  */
 const isRestrictableMove = (move: MoveAction): boolean => {
     const add = move.pieceToAdd;
@@ -96,7 +89,12 @@ const isRestrictableMove = (move: MoveAction): boolean => {
     return add.type === 'arrow' || add.type === 'blocker';
 }
 
-/** The slot a restrictable move targets. */
+/**
+ * Locate the slot affected by a restricted placement.
+ *
+ * @param move - Candidate action to inspect.
+ * @returns Destination slot ID, or null when the restriction does not apply.
+ */
 const targetSlot = (move: MoveAction): number | null => {
     const add = move.pieceToAdd;
     if (add && (add.type === 'arrow' || add.type === 'blocker')) return add.slotId;
@@ -104,9 +102,12 @@ const targetSlot = (move: MoveAction): number | null => {
 }
 
 /**
- * Filter a generated move list down to what a restricted player may legally
- * play. Returns the input unchanged when the player is not restricted
+ * Limit affected placements to slots touching an owned marker.
  *
+ * @param state - Current game position.
+ * @param color - Player subject to the restriction check.
+ * @param moves - Generated actions before this rule is applied.
+ * @returns Filtered actions in original order, or the input list for an unrestricted player.
  */
 export const applyKingmakerRestrictions = (
     state: FinityGameState,

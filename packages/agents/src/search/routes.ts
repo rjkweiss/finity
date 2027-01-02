@@ -1,18 +1,41 @@
+/**
+ * @file Precompute candidate routes and compact piece requirements by topology, pattern and starting
+ * station.
+ */
+
 import {
     buildTopology, NAME_TO_NUMBER, NUMBER_TO_NAME, SLOT_TO_STATIONS, STATION_SLOTS,
 } from '@finity/engine';
 import type { ArrowColor, FinityGameState, StationName, StationNumber } from '@finity/engine';
 export const index = NAME_TO_NUMBER;
-export const station = (i: number): StationName => NUMBER_TO_NAME[i as StationNumber];
+
 /**
- * An arrow "kind" is a physical pair, a colour and a direction. The three
- * channels can carry the same crossing, but interfere with different neighbours.
- * Direction is the low bit, so (kind ^ 1) is its same-colour counter-arrow.
+ * Look up an engine station by number.
+ *
+ * @param i - Valid station number.
+ * @returns Station name at that index.
+ */
+export const station = (i: number): StationName => NUMBER_TO_NAME[i as StationNumber];
+
+/**
+ * Pack a station pair, color and direction into one index. XOR with 1 reverses the crossing.
+ *
+ * @param from - Starting station.
+ * @param to - Adjacent destination.
+ * @param color - Black or white arrow color.
+ * @returns Arrow kind from 0 through 95.
  */
 export function kind(from: StationName, to: StationName, color: ArrowColor): number {
     const slot = STATION_SLOTS[from][to]!.C;
     return 4 * Math.floor(slot / 3) + (color === 'b' ? 0 : 2) + Number(SLOT_TO_STATIONS[slot][0] !== from);
 }
+
+/**
+ * Count set bits in one 32-bit word.
+ *
+ * @param v - Signed or unsigned bit mask.
+ * @returns Number of one bits.
+ */
 export function popcount(v: number): number {
     v -= (v >>> 1) & 0x55555555;
     v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
@@ -35,10 +58,14 @@ export interface Route {
     /** An extra offset of 96 marks a counter-arrow included in the plan. */
     exposure: number[];
 }
+
 /**
- * This is a planning index, not a move generator. Each recurring intermediate
- * station consumes another ring, but an identical crossing costs only one arrow.
- * A return through the starting station also consumes a ring.
+ * Index eight-step plans to C. Repeated intermediate visits require extra rings while identical
+ * crossings reuse an arrow.
+ *
+ * @param s - State providing the topology and pattern.
+ * @param start - Starting station for every plan.
+ * @returns Candidate routes and six packed requirement words per route.
  */
 function enumerate(s: FinityGameState, start: StationName) {
     const graph = buildTopology(s.config.boardSize).stationSlotMapping;
@@ -48,6 +75,16 @@ function enumerate(s: FinityGameState, start: StationName) {
     const arrows = new Int32Array(3);
     const need = new Uint8Array(24);
     const kinds: number[] = [];
+
+    /**
+     * Extend a candidate route while tracking ring and crossing requirements.
+     *
+     * @param step - Number of completed crossings.
+     * @param r1 - Stations needing one or more rings.
+     * @param r2 - Stations needing two or more rings.
+     * @param r3 - Stations needing three rings.
+     * @returns No value.
+     */
     function visit(step: number, r1: number, r2: number, r3: number) {
         if (step === 8) {
             const links: number[] = [];
@@ -97,6 +134,14 @@ function enumerate(s: FinityGameState, start: StationName) {
 }
 // Keep a bounded number of pattern/board combinations for warm turns in a game.
 const catalog = new Map<string, Map<StationName, ReturnType<typeof enumerate>>>();
+
+/**
+ * Reuse enumerated routes for a board, pattern and starting post.
+ *
+ * @param s - State supplying the board size and pattern.
+ * @param base - Starting station to look up.
+ * @returns Shared route list and packed masks for planning.
+ */
 export function routesFrom(s: FinityGameState, base: StationName) {
     const key = s.config.boardSize + s.pathPattern.join('');
     let sets = catalog.get(key);

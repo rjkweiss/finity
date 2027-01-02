@@ -1,3 +1,8 @@
+/**
+ * @file Convert complete local browser records to a new deduplicated JSONL file within the training
+ * or development split.
+ */
+
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';

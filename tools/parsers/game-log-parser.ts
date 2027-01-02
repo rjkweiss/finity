@@ -1,17 +1,5 @@
 /**
- * Finity — BGA Game Log Parser (parser 2 of 2)
- *
- * Input: a BGA move log (text). Output: a faithful, log-ordered ParsedGame —
- * player order, every move as a discriminated ParsedAction with its resolved
- * slot id, the orphan annotations ("X has to remove N orphaned rings") attached
- * to their triggering move, and the winner.
- *
- * The parser stays pure and log-faithful; converting a ParsedMove into an
- * engine MoveAction (which sometimes needs live board context) is done by
- * `toMoveAction` at replay time.
- *
- * Validated against 5 real logs: 0 unparsed lines, 0 unmapped coordinates,
- * all six action kinds classified, winners and orphan counts captured.
+ * @file Parse historical move text and map coordinates and recorded actions to engine pieces.
  */
 
 import type {
@@ -68,10 +56,25 @@ const COLOR: Record<string, ArrowColor> = { Black: 'b', White: 'w' };
 const SIZE: Record<string, 's' | 'm' | 'l'> = { Small: 's', Medium: 'm', Large: 'l' };
 const POS: Record<string, Channel> = { Right: 'R', Left: 'L', Middle: 'C' };
 
+/**
+ * Resolve a log coordinate through the engine's station mapping.
+ *
+ * @param coord - Raw coordinate pair from the log.
+ * @returns Engine station name.
+ */
 function name(coord: string): StationName {
     return toStationName(coord); // accepts the raw "-1,0" coordinate form
 }
 
+/**
+ * Resolve a channel between adjacent stations.
+ *
+ * @param from - Origin station.
+ * @param to - Adjacent destination.
+ * @param channel - Channel on the connection.
+ * @returns Physical slot ID.
+ * @throws If the requested channel has no slot.
+ */
 function slotOf(from: StationName, to: StationName, channel: Channel): number {
     const id = STATION_SLOTS[from]?.[to]?.[channel];
     if (id === undefined) {
@@ -99,6 +102,13 @@ const RE_ABANDON = /chose to abandon this game/;
 // BGA housekeeping that says nothing about the moves
 const RE_NOISE = /^(End of game( \(tie\))?|Game Log|.+ uses a holiday time joker.*|This real-time table has been switched to turn-based\.|.+ is out of time, so .+ skips .+)$/;
 
+/**
+ * Recognize a logged action from its verb and remaining description.
+ *
+ * @param verb - Matched verb.
+ * @param rest - Text following the verb.
+ * @returns Parsed action with board identifiers, or null for an unknown form.
+ */
 function classify(verb: string, rest: string): ParsedAction | null {
     let m: RegExpMatchArray | null;
 
@@ -131,6 +141,12 @@ function classify(verb: string, rest: string): ParsedAction | null {
 // Parser
 // =============================================================
 
+/**
+ * Read players, moves, times, outcome and orphan annotations in source order.
+ *
+ * @param text - Contents of one text log.
+ * @returns Structured game including any unparsed lines.
+ */
 export function parseGameLog(text: string): ParsedGame {
     const moves: ParsedMove[] = [];
     const players: string[] = [];
@@ -145,6 +161,13 @@ export function parseGameLog(text: string): ParsedGame {
     // time-only lines inherit it. The timestamp precedes its move's action line.
     let currentDate = '';
     let pendingTs: number | undefined;
+
+    /**
+     * Remember the latest date and parse the timestamp for the next move.
+     *
+     * @param s - Date and time or a time using the preceding date.
+     * @returns No value.
+     */
     const setTs = (s: string) => {
         const dateMatch = s.match(/^(\d{1,2}\/\d{1,2}\/\d{4})/);
         if (dateMatch) currentDate = dateMatch[1];
@@ -208,9 +231,11 @@ export function parseGameLog(text: string): ParsedGame {
 // =============================================================
 
 /**
- * Map players to colors in first-move order. createGame assigns
- * playerColors[i] to startStations[i], so the first mover must be
- * playerColors[0].
+ * Pair each player with a seat in first-appearance order.
+ *
+ * @param game - Parsed game with ordered players.
+ * @param playerColors - One color per player in seat order.
+ * @returns Map from log player name to engine color.
  */
 export function assignColors(
     game: ParsedGame,
@@ -221,6 +246,14 @@ export function assignColors(
     return map;
 }
 
+/**
+ * Find the first owned blocker in slot order.
+ *
+ * @param state - Current game position.
+ * @param color - Owner of the moved blocker.
+ * @returns Blocker to use when the source was omitted.
+ * @throws If none belongs to this player.
+ */
 function findOwnBlocker(state: FinityGameState, color: PlayerColor): BlockerState {
     for (const slot of state.board.slots) {
         const c = slot.contains;
@@ -230,18 +263,13 @@ function findOwnBlocker(state: FinityGameState, color: PlayerColor): BlockerStat
 }
 
 /**
- * Convert a ParsedAction to an engine MoveAction. Determinate cases are built
- * straight from the log; cases that reference an existing piece read it from
- * the live slot so the orientation/identity matches the board.
+ * Resolve a log action against the pre-move board. Use strictReplay to disambiguate blocker origins
+ * across turns.
  *
- * TWO THINGS TO CONFIRM ON THE FIRST REAL REPLAY:
- *  - reverse-arrow: the log records one orientation; here we trust the live
- *    arrow in the slot and flip it. If a replay diverges, the log's [A]=>[B]
- *    may already be the post-reversal orientation.
- *  - move-blocker: the log gives only the destination slot, not which of the
- *    player's two blockers moved. Blockers don't affect path reachability or
- *    orphans, so any choice is fine for orphan/victory validation; we pick the
- *    first own blocker. Revisit if exact blocker identity ever matters.
+ * @param action - Parsed log instruction.
+ * @param color - Color of the acting player.
+ * @param state - Board immediately before the recorded move.
+ * @returns Engine action using existing slot pieces where required.
  */
 export function toMoveAction(
     action: ParsedAction,

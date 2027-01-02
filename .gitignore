@@ -5,6 +5,7 @@ dist/
 *.log
 
 # Vite
+.vite/
 packages/client/dist/
 
 # TypeScript
@@ -21,8 +22,13 @@ Thumbs.db
 
 # Test
 coverage/
+.pytest_cache/
 
 # Local model training
 __pycache__/
+*.pyc
+*.pyo
+/runs/
+/data/imitation/
 .venv/
 tools/training-runner/runs/

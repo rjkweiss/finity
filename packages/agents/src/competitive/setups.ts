@@ -1,3 +1,7 @@
+/**
+ * @file Find quiet duel preparations that would enable a verified win from a relocated base.
+ */
+
 import type { MoveAction } from '@finity/engine';
 import type { Evaluation } from './evaluate';
 import type { Choice } from './policy';
@@ -5,12 +9,19 @@ import { checkForcedFinish } from './proof';
 import { index, kind, popcount, routesFrom } from './routes';
 
 /**
- * Look for a missing bridge or ring from every unoccupied starting post.
- * A quiet preparation may not help any route from today's base. Only return
- * a move after verifying a win by our next turn against ALL legal responses.
+ * Check off-list moves that supply the sole missing ring or crossing for a new base.
+ *
+ * @param e - Evaluation of the current position.
+ * @param reserve - Legal choices outside the primary shortlist.
+ * @param moves - Full engine list with the same move objects, in original order.
+ * @param check - Budget check that can interrupt the search.
+ * @returns First proven next-turn finish, or undefined if none is established.
  */
 export function proveBaseSetup(
-    e: Evaluation, reserve: Choice[], moves: MoveAction[], check?: () => void,
+    e: Evaluation,
+    reserve: Choice[],
+    moves: MoveAction[],
+    check?: () => void,
 ) {
     const { state, arrows: [a0, a1, a2] } = e.position;
     const p = e.seats[state.turnIndex].player;

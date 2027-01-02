@@ -1,4 +1,4 @@
-/* Match the board's slate frame. Scope everything to the read-only analysis tab. */
+/* Style the position inspector, model rankings and search comparison panels. */
 .agents-inspector {
     --ink: #132d38;
     --secondary: #4d626b;

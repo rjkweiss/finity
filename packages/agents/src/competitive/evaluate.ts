@@ -1,3 +1,7 @@
+/**
+ * @file Estimate each seat's progress, route costs and vulnerability to cuts from the current board.
+ */
+
 import { DRAW_ROUND_LIMIT, legalPaths, SLOT_TO_STATIONS, STATION_SLOTS } from '@finity/engine';
 import type { ArrowColor, FinityGameState, PlayerColor, StationName } from '@finity/engine';
 import { describe, destination, type Holdings, type Position } from './position';
@@ -52,6 +56,12 @@ export interface Evaluation {
     seats: Assessment[];
 }
 
+/**
+ * Allocate empty route lists, masks and support counts for one seat.
+ *
+ * @param player - Player whose options will be evaluated.
+ * @returns Zeroed assessment retaining the player's holdings.
+ */
 function blank(player: Holdings): Assessment {
     return {
         player, plans: [], finishRings: 0, finishArrows: new Uint8Array(96), finishBases: 0,
@@ -60,6 +70,14 @@ function blank(player: Holdings): Assessment {
     };
 }
 
+/**
+ * Check control at a crossing's destination.
+ *
+ * @param pos - Indexed board and player holdings.
+ * @param me - Player to exclude.
+ * @param to - Destination station.
+ * @returns True when another active player holds the high point.
+ */
 function opponentControls(pos: Position, me: PlayerColor, to: StationName) {
     const other = pos.controller[index[to]];
     return !!other && other !== me && !pos.state.winners.includes(other) && !pos.state.defaulted.includes(other);
@@ -70,17 +88,27 @@ const neighbors = Object.fromEntries(Object.entries(STATION_SLOTS).map(
 )) as Record<StationName, StationName[]>;
 
 /**
- * Walk the player's supported prefixes for static evaluation only. A path
- * can arrive without a ring, but continuing from that visit consumes one.
- * Prune before branching so an unsupported prefix never needs to be stored.
- * The first departure is free. A later departure from the base is not.
- * The engine still generates all actions and determines every actual finish.
+ * Traverse matching arrows, consuming ring support at each intermediate departure.
+ *
+ * @param pos - Indexed board and player holdings.
+ * @param p - Holdings supplying the rings.
+ * @param start - First station, defaulting to the player's base.
+ * @param finishesOnly - Restrict output to eight-step completions.
+ * @returns Station sequences including the start, optionally limited to finishes at C.
  */
 export function supportedWalks(pos: Position, p: Holdings, start = p.base, finishesOnly = false) {
     const paths: StationName[][] = [];
     const visits = new Uint8Array(13);
     const path: StationName[] = [start];
     const { state, present } = pos;
+
+    /**
+     * Backtrack over the next pattern color and restore visit counts on return.
+     *
+     * @param from - Current endpoint.
+     * @param step - Number of crossings already taken.
+     * @returns No value.
+     */
     function visit(from: StationName, step: number) {
         if (!finishesOnly || from === 'C' && step === 8) paths.push(path.slice());
         if (step === 8 || from === 'C') return;
@@ -101,10 +129,11 @@ export function supportedWalks(pos: Position, p: Holdings, start = p.base, finis
 }
 
 /**
- * For each ring-bearing station, intersect the crossings of every legal prefix
- * to that station. A cut in this intersection threatens the entire stack.
- * Reversal may itself make another route possible, so actual captures are
- * resolved with applyMove, never by subtracting this estimate from the board.
+ * Intersect paths to each stack to identify cuts shared by all support routes.
+ *
+ * @param pos - Indexed board and player holdings.
+ * @param a - Seat assessment to populate with dependencies and reachable stations.
+ * @returns Frontier, readiness, pair safety and exit counts after updating the assessment.
  */
 function support(pos: Position, a: Assessment) {
     const { state, present } = pos;
@@ -183,9 +212,11 @@ function support(pos: Position, a: Assessment) {
 }
 
 /**
- * A base-post move changes the start but adds no pieces. Any new full walk
- * must already be supported from the destination. Check only stations with
- * the correct first arrow and only when a viable last arrow exists.
+ * Test alternative base locations for already supported complete routes.
+ *
+ * @param pos - Indexed board and player holdings.
+ * @param a - Seat assessment updated with crossings that support a finish.
+ * @returns Bit mask of starting stations with a finish.
  */
 function baseFinishes(pos: Position, a: Assessment): number {
     const p = a.player;
@@ -218,6 +249,14 @@ function baseFinishes(pos: Position, a: Assessment): number {
 }
 
 const PLAN_LIMIT = 10;
+
+/**
+ * Retain up to ten low-cost routes and track single-piece finishing opportunities.
+ *
+ * @param pos - Indexed board and player holdings.
+ * @param a - Seat assessment whose plans and finish masks to populate.
+ * @returns No value.
+ */
 function plan(pos: Position, a: Assessment) {
     const p = a.player;
     const baseBit = 1 << index[p.base];
@@ -289,8 +328,13 @@ function plan(pos: Position, a: Assessment) {
     }
 }
 
-// Value the opponent's ability to take away a channel at our post or a
-// station we control. Once 20 arrows are out we can remove their blocker.
+/**
+ * Price enemy blockers at the base and controlled stations, discounting removable blockers.
+ *
+ * @param pos - Indexed board and player holdings.
+ * @param p - Seat whose approaches to inspect.
+ * @returns Nonnegative penalty, zero when pressure scoring is off.
+ */
 function pressureCost(pos: Position, p: Holdings) {
     if (!pos.basePressure) return 0;
     let cost = 0;
@@ -305,6 +349,15 @@ function pressureCost(pos: Position, p: Holdings) {
     return (pos.arrowCount >= 20 ? 0.32 : 1) * cost;
 }
 
+/**
+ * Combine planning, progress, safety and control into a seat score.
+ *
+ * @param pos - Indexed board and player holdings.
+ * @param p - Player holdings.
+ * @param w - Weights of the four score components.
+ * @param explain - Retain raw component values for explanations.
+ * @returns Scored assessment, or an empty assessment for a retired seat.
+ */
 function assess(pos: Position, p: Holdings, w: Weights, explain = false): Assessment {
     const a = blank(p);
     if (p.finished) return a;
@@ -326,12 +379,26 @@ function assess(pos: Position, p: Holdings, w: Weights, explain = false): Assess
     return a;
 }
 
+/**
+ * Describe the board once and evaluate each player in turn order.
+ *
+ * @param state - Current game position.
+ * @param weights - Complete component weights, defaulting to DEFAULT_WEIGHTS.
+ * @param basePressure - Whether blockers near opposing bases affect the estimate.
+ * @returns Shared position and per-seat assessments.
+ */
 export function evaluatePosition(state: FinityGameState, weights: Weights = DEFAULT_WEIGHTS, basePressure?: boolean): Evaluation {
     const position = describe(state, basePressure);
     return { position, seats: position.players.map(p => assess(position, p, weights)) };
 }
 
-/** Values are from the fixed root seat, even across changes of side to move. */
+/**
+ * Discount the duel score gap near a forced draw.
+ *
+ * @param e - Evaluation of the current position.
+ * @param seat - Fixed duel seat index, zero or one.
+ * @returns Evaluation difference from the chosen seat's perspective.
+ */
 export function advantage(e: Evaluation, seat: number): number {
     const { state } = e.position;
     const gap = e.seats[seat].value - e.seats[1 - seat].value;
@@ -340,6 +407,12 @@ export function advantage(e: Evaluation, seat: number): number {
     return gap * (left < 5 ? 0.38 + 0.124 * left : 1);
 }
 
+/**
+ * Decode a directed, colored connection.
+ *
+ * @param k - Encoded arrow kind.
+ * @returns Source, destination and arrow color.
+ */
 function crossing(k: number) {
     return {
         fromStation: destination(k ^ 1), toStation: destination(k),
@@ -347,6 +420,13 @@ function crossing(k: number) {
     };
 }
 
+/**
+ * Inspect deficiencies of the cheapest plan.
+ *
+ * @param a - Seat assessment containing ranked plans.
+ * @param pos - Indexed board and player holdings.
+ * @returns Missing stacks and crossings with capacity information, or undefined without a plan.
+ */
 function missingPieces(a: Assessment, pos: Position) {
     const r = a.plans[0]?.route;
     if (!r) return;
@@ -371,11 +451,26 @@ function missingPieces(a: Assessment, pos: Position) {
     return { rings, bridges };
 }
 
-/** Planning details are estimates. Always ask the engine before playing a move. */
+/**
+ * Expose heuristic contributions, vulnerable connections and up to three plans per seat.
+ *
+ * @param state - Current game position.
+ * @param weights - Optional component weight overrides.
+ * @param basePressure - Whether to account for pressure on bases.
+ * @returns Seat-ordered explanations for inspection. The engine decides legality.
+ */
 export function explainPosition(state: FinityGameState, weights?: Partial<Weights>, basePressure?: boolean) {
     const position = describe(state, basePressure);
     const w = { ...DEFAULT_WEIGHTS, ...weights };
     const seats = position.players.map(p => assess(position, p, w, true));
+
+    /**
+     * Calculate one component of the reported score.
+     *
+     * @param raw - Unweighted features of this player.
+     * @param key - Component name to extract.
+     * @returns Raw value, weight and weighted contribution.
+     */
     const term = (raw: Weights, key: keyof Weights) => ({
         raw: raw[key], weight: w[key], contribution: raw[key] * w[key],
     });

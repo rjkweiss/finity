@@ -1,6 +1,9 @@
 /**
- * Shared between training and the browser. Everything here is observable before the move.
- * Seat rows are in engine order. The same network is applied to every active seat.
+ * @file Encode pre-move graph and candidate features in the layout shared by training and browser
+ * inference.
+ *
+ * Station edge bits represent adjacency, free channels, first-color directions, other-color
+ * directions and a locked pair. Normalize colors relative to the first indicator.
  */
 import {
     DRAW_ROUND_LIMIT, getSlotInterferences, SLOT_TO_STATIONS, STATION_SLOTS,
@@ -28,12 +31,22 @@ export interface Graph {
 }
 
 const degree = Array.from({ length: STATIONS }, (_, i) => Object.keys(STATION_SLOTS[station(i)]));
+
+/**
+ * Scale and clip a feature.
+ *
+ * @param v - Raw feature.
+ * @param d - Positive scaling divisor.
+ * @returns Ratio limited to the interval from −1 to 1.
+ */
 const clamp = (v: number, d: number) => Math.max(-1, Math.min(1, v / d));
 
 /**
- * Relation bits in order: adjacent, room for a bridge, first-color arrow out/in,
- * other-color arrow out/in, and a locked pair. Swapping both indicator and arrow
- * colors leaves the representation unchanged.
+ * Pack station adjacency, free channels, relative arrow colors and locked pairs alongside seat
+ * features.
+ *
+ * @param e - Evaluation of the current position.
+ * @returns Relation bits, seat-by-station rows and global context in engine seat order.
  */
 export function encode(e: Evaluation): Graph {
     const { state: s, present, free, controller, occupied, arrowCount } = e.position;
@@ -132,6 +145,13 @@ export function encode(e: Evaluation): Graph {
     return { edges, nodes, context };
 }
 
+/**
+ * Count open slots lost to a placement's interference.
+ *
+ * @param e - Evaluation of the current position.
+ * @param slot - Proposed placement slot.
+ * @returns Counts of affected channels and those that are last on their pair.
+ */
 function channelCounts(e: Evaluation, slot: number) {
     let denied = 0, last = 0;
     for (const i of getSlotInterferences(slot)) {
@@ -144,7 +164,16 @@ function channelCounts(e: Evaluation, slot: number) {
     return [denied, last];
 }
 
-/** Two endpoint indices followed by ACTION pre-move features, one row per legal candidate. */
+/**
+ * Write two endpoint indices and ACTION pre-move features into a candidate row.
+ *
+ * @param e - Evaluation of the current position.
+ * @param c - Legal move and its static priority.
+ * @param rank - Zero-based rank before learned reordering.
+ * @param out - Destination with space for ACTION + 2 numbers.
+ * @param start - First element offset in the destination.
+ * @returns No value.
+ */
 export function encodeAction(e: Evaluation, c: Choice, rank: number, out: Float32Array, start: number) {
     const { position: pos, seats } = e, { state: s, present } = pos;
     const self = seats[s.turnIndex], m = c.move, add = m.pieceToAdd, take = m.pieceToRemove;

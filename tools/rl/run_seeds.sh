@@ -1,24 +1,16 @@
 #!/usr/bin/env bash
-# Finity RL: the multi-seed comparison of the heuristic variants against random.
-#
-# Question: how many training steps does each condition need to reach M0 (a score of at least 0.90 against
-# random)? Seed 1 of each condition already exists; this runs seeds 2 to 5 of no shaping, full, race-urgency
-# and own, 16 runs in all.
-#
-# Run from the repo root with the .venv active and the Mac plugged in:
-#     caffeinate -i bash tools/rl/run_seeds.sh
-# Takes about 3 hours (44 minutes per seed: 10, 11, 12 and 12 minutes per condition). Do not run anything
-# else heavy meanwhile, it distorts the timings.
-#
-# Safe to stop (Ctrl-C) and start again: a run that already has runs/<name>/final.pt is skipped, and a run that
-# was cut short is cleared and redone. To run other seeds:  SEEDS="6 7" bash tools/rl/run_seeds.sh
-# Runs go seed by seed, all four conditions each, so if you stop early you still have complete seeds.
-# A run that fails prints FAILED and the batch carries on.
+# Train additional seeded reward-shaping conditions against random play and summarize milestone
+# scores.
+# Run from the repository root. Check tools/rl/README.md and the output paths before starting.
 
 set -u -o pipefail
 SEEDS="${SEEDS:-2 3 4 5}"
 CONDITIONS="none full race-urgency own"
 mkdir -p runs
+
+# Print a timestamped progress heading.
+# Arguments: $1 identifies the current stage.
+# Returns: Exit status of the final echo.
 step() { echo; echo "=== $(date '+%H:%M:%S')  $1"; }
 
 for seed in $SEEDS; do

@@ -1,28 +1,9 @@
 /**
- * Finity RL — stdio bridge
+ * @file Serve a two-player environment over newline-delimited JSON on standard input and output for
+ * Python clients.
  *
- * Exposes one FinityEnv to a Python learner over stdin/stdout. One JSON object
- * per line in, one per line out, strictly in order. stdout carries ONLY
- * protocol lines; anything human-readable goes to stderr.
- *
- * Start:   npx tsx tools/rl/env-server.ts
- *
- * Requests                                   Reply
- *   {"cmd":"spec"}                           {"ok":true,"spec":{...layout, sizes, feature names...}}
- *   {"cmd":"init","config":{...}}            {"ok":true,"spec":{...}}   (replaces the env)
- *   {"cmd":"reset","seed":1,"seat":"cyan","opponent":"easy"}
- *                                            {"obs":[...],"legal":[...],"info":{...}}
- *   {"cmd":"step","action":17}               {"obs","legal","reward","terminated","truncated","info"}
- *   {"cmd":"close"}                          {"ok":true}  then the process exits
- *
- * Failures reply {"error":"...","kind":"..."} and keep the process alive, so
- * the client decides whether a bad request is fatal. The first line printed is
- * {"ready":true,"protocol":1}, so the client knows when startup has finished.
- *
- * `legal` is a list of legal action indices rather than a 0/1 mask: about 150
- * integers instead of 448 flags, and the client builds the mask in one line.
- * Observations are JSON arrays rounded to 6 decimals; most entries are 0 or 1,
- * so a message stays near 1 KB and needs no binary framing.
+ * Use one JSON object per line in each direction. Wait for ready, then use init, reset and step.
+ * Keep diagnostics on standard error. See tools/rl/README.md for the protocol.
  */
 
 import { createInterface } from 'node:readline';
@@ -35,12 +16,29 @@ const PROTOCOL = 1;
 
 let env = new FinityEnv();
 
+/**
+ * Emit one JSON response followed by a newline.
+ *
+ * @param message - Serializable response object.
+ * @returns No value.
+ */
 const send = (message: unknown): void => {
     process.stdout.write(JSON.stringify(message) + '\n');
 };
 
+/**
+ * Convert a typed observation for transmission.
+ *
+ * @param a - Float32 values to serialize.
+ * @returns Ordinary array rounded to six decimal places.
+ */
 const round6 = (a: Float32Array): number[] => Array.from(a, (v) => Math.round(v * 1e6) / 1e6);
 
+/**
+ * Describe the active protocol, encoder and environment limits.
+ *
+ * @returns Observation and action metadata, opponent kinds, shaping variants and move cap.
+ */
 const spec = () => ({
     protocol: PROTOCOL,
     ...describeObservation(env.layout),
@@ -51,11 +49,27 @@ const spec = () => ({
 
 class BadRequest extends Error {}
 
+/**
+ * Check a numeric request field against its lower bound.
+ *
+ * @param v - Untrusted field value.
+ * @param name - Field name used in the error.
+ * @param min - Inclusive minimum, default zero.
+ * @returns Validated integer.
+ * @throws BadRequest for a noninteger or too small a value.
+ */
 const asInt = (v: unknown, name: string, min = 0): number => {
     if (typeof v !== 'number' || !Number.isInteger(v) || v < min) throw new BadRequest(`${name} must be an integer >= ${min}`);
     return v;
 };
 
+/**
+ * Validate client settings and compile an optional reward hook.
+ *
+ * @param raw - Decoded configuration supplied to init.
+ * @returns Recognized environment options or an empty object if omitted.
+ * @throws BadRequest for invalid configuration, opponents or shaping settings.
+ */
 function parseConfig(raw: unknown): EnvConfig {
     if (raw === undefined) return {};
     if (typeof raw !== 'object' || raw === null) throw new BadRequest('config must be an object');
@@ -66,8 +80,9 @@ function parseConfig(raw: unknown): EnvConfig {
     if (c.seed !== undefined) out.seed = asInt(c.seed, 'seed');
     if (c.opponents !== undefined) {
         if (!Array.isArray(c.opponents) || c.opponents.length === 0) throw new BadRequest('opponents must be a non-empty array');
-        out.opponents = c.opponents.map((o: any) => {
-            if (!OPPONENT_KINDS.includes(o?.kind)) throw new BadRequest(`unknown opponent kind "${o?.kind}"`);
+        out.opponents = c.opponents.map((entry: unknown) => {
+            const o = entry as { kind?: unknown; weight?: unknown } | null;
+            if (!o || !OPPONENT_KINDS.includes(o.kind as OpponentKind)) throw new BadRequest(`unknown opponent kind "${o?.kind}"`);
             if (o.weight !== undefined && !(typeof o.weight === 'number' && o.weight > 0)) throw new BadRequest('opponent weight must be > 0');
             return { kind: o.kind as OpponentKind, ...(o.weight !== undefined ? { weight: o.weight } : {}) };
         });
@@ -89,6 +104,13 @@ function parseConfig(raw: unknown): EnvConfig {
     return out;
 }
 
+/**
+ * Dispatch spec, init, reset, step and close requests.
+ *
+ * @param req - Decoded request with a cmd field.
+ * @returns Promise of a response payload and an optional shutdown flag.
+ * @throws Rejects invalid commands, bad fields and failed environment operations.
+ */
 async function handle(req: Record<string, unknown>): Promise<{ reply: unknown; exit?: boolean }> {
     switch (req.cmd) {
         case 'spec':

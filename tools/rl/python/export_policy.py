@@ -1,19 +1,6 @@
 """
-Finity RL - export a trained policy for the browser app.
-
-    python tools/rl/python/export_policy.py runs/baseline-easy-s1/final.pt
-        packages/client/public/models/hard-v1.json
-
-Writes the ACTOR network (the part that picks moves; the critic is only used
-in training) as a JSON weights file that packages/agents/src/learned-policy.ts
-reads. No ONNX: the network is a 291,520-number MLP, small enough to run as a
-plain loop in the browser. The file format is described at the top of
-learned-policy.ts.
-
-The export checks itself: it runs the network once in PyTorch and once with
-the same arithmetic the browser uses (numpy), and refuses to write the file if
-they disagree. The PyTorch answers for a few random inputs are stored in the
-file ("fixtures") so TypeScript side can run the same check without PyTorch.
+Pack a trained duel actor for browser inference and verify its logits against
+PyTorch on seeded inputs.
 """
 from __future__ import annotations
 
@@ -30,19 +17,38 @@ ENCODING_VERSION = 1
 
 
 def _b64(a: np.ndarray) -> str:
+    """
+    Serialize network parameters as contiguous little-endian float32 values.
+    Args:
+        a: Numeric parameter array.
+    Returns:
+        ASCII base64 payload.
+    """
     return base64.b64encode(
         np.ascontiguousarray(a, dtype="<f4").tobytes()
     ).decode("ascii")
 
 
 def _unb64(s: str) -> np.ndarray:
+    """
+    Decode packed float32 values.
+    Args:
+        s: Base64 parameter string.
+    Returns:
+        One-dimensional NumPy array in serialization order.
+    """
     return np.frombuffer(base64.b64decode(s), dtype="<f4").astype(np.float32)
 
 
 def numpy_forward(layers, x: np.ndarray) -> np.ndarray:
     """
-    The browser's arithmetic: tanh after every layer except the last.
-    x is (n, obs_dim) or (obs_dim,).
+    Apply dense layers with tanh on every hidden layer to mirror
+    browser inference.
+    Args:
+        layers: Ordered weight and bias pairs.
+        x: Observation vector or batch of row vectors.
+    Returns:
+        Float32 logits preserving any batch dimension.
     """
     a = np.asarray(x, dtype=np.float32)
     for i, (w, b) in enumerate(layers):
@@ -62,8 +68,19 @@ def pack_mlp(
     fixtures: list,
 ) -> dict:
     """
-    layers: [(w [nout, nin], b [nout]), ...] -> the JSON-ready dict of
-    the weights file.
+    Validate adjacent layer dimensions and pack a versioned policy export.
+    Args:
+        layers: Dense weight matrices and bias vectors in forward order.
+        obs_dim: Number of features per observation.
+        action_count: Number of action IDs before masking.
+        max_moves: Move cap used to normalize observations.
+        meta: Training and export provenance.
+        fixtures: Observation and logit examples for inference checks.
+    Returns:
+        JSON-ready policy containing shapes, encoded parameters and
+        reference outputs.
+    Raises:
+        ValueError: Layers are missing or their dimensions disagree.
     """
     if not layers:
         raise ValueError("no layers")
@@ -105,7 +122,11 @@ def pack_mlp(
 
 def decode_layers(packed: dict) -> list:
     """
-    The reverse of pack_mlp (used by the tests and handy for inspection).
+    Restore the policy's dense layer arrays.
+    Args:
+        packed: Policy dictionary produced by pack_mlp.
+    Returns:
+        Ordered pairs of output-by-input matrices and biases.
     """
     return [
         (
@@ -117,6 +138,14 @@ def decode_layers(packed: dict) -> list:
 
 
 def fixtures_from(layers, obs: np.ndarray) -> list:
+    """
+    Compute expected logits for example observations.
+    Args:
+        layers: Actor layers in inference order.
+        obs: Batch of reference inputs.
+    Returns:
+        JSON-compatible observation and logit pairs.
+    """
     out = numpy_forward(layers, obs)
     return [
         {
@@ -128,8 +157,11 @@ def fixtures_from(layers, obs: np.ndarray) -> list:
 
 def load_actor(path: str):
     """
-    Read a training checkpoint; returns ([(w, b), ...] for the actor,
-    the checkpoint dict).
+    Read the actor parameters from a trusted checkpoint on CPU.
+    Args:
+        path: Local checkpoint from a trusted training run.
+    Returns:
+        Ordered NumPy layer pairs and original checkpoint dictionary.
     """
     # only here, so the packing code above can be tested without PyTorch
     import torch
@@ -158,6 +190,18 @@ def export(
     n_fixtures: int = 3,
     seed: int = 0
 ) -> dict:
+    """
+    Cross-check NumPy and PyTorch outputs before writing the browser policy.
+    Args:
+        checkpoint: Trusted actor-critic checkpoint path.
+        out: Destination JSON file.
+        n_fixtures: Number of reference observations to include.
+        seed: Seed used to sample reference observations.
+    Returns:
+        Exported policy dictionary.
+    Raises:
+        SystemExit: Reference outputs disagree beyond tolerance.
+    """
     import torch
     from policy import MaskedActorCritic
 

@@ -1,11 +1,6 @@
 /**
- * App — root component (orchestrator model).
- * App owns the orchestrator so the Header's play/pause/step/reset can drive it, and
- * PlayView subscribes to it via useOrchestrator. Each player seat's agent is chosen
- * in its PlayerPanel dropdown; changing a seat rebuilds the orchestrator (a new game)
- * with the new agent map — the replaced orchestrator is disposed so its loop stops
- * and its worker agents terminate. Human and AI moves flow through the identical
- * turn loop; search AIs run in Web Workers so the UI never freezes mid-search.
+ * @file Own seat selections, the live game and its recorder, replacing the game when the table or an
+ * agent changes.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -40,10 +35,12 @@ const DIFFICULTY_BY_SEL: Record<string, Difficulty> = {
 const ALL_COLORS: PlayerColor[] = ['cyan', 'yellow', 'red', 'purple'];
 
 /**
- * Map a PlayerPanel dropdown value to a concrete agent.
- * The worker and direct fallback share the built-in registry. Medium uses
- * minimax at two seats and MCTS at three or four, with the same turn seed.
- * Hard adds the deployed graph model to search in both environments.
+ * Resolve a menu selection, preferring a dedicated worker for built-in searches.
+ *
+ * @param color - Seat color used for identity.
+ * @param sel - Player menu value, falling back to a human for an unknown choice.
+ * @param playerCount - Original table size.
+ * @returns A configured search, weighted random or local human player.
  */
 function makeAgent(color: PlayerColor, sel: string, playerCount: number): PlayerAgent {
   const difficulty = DIFFICULTY_BY_SEL[sel];
@@ -58,16 +55,26 @@ function makeAgent(color: PlayerColor, sel: string, playerCount: number): Player
   return new LocalHumanAgent({ id: `human-${color}`, label: `${color} (human)` });
 }
 
+/**
+ * Coordinate game lifetime, history navigation and the last completed record.
+ *
+ * @returns Playground header and selected view.
+ */
 export default function App() {
   const [activeView, setActiveView] = useState<View>('play');
   const [playerCount, setPlayerCount] = useState<2 | 3 | 4>(2);
 
+  /**
+   * Derive a table from the selected number of players.
+   *
+   * @returns Board size and initial seats in play order.
+   */
   const config = useMemo<GameConfig>(
     () => ({ playerColors: ALL_COLORS.slice(0, playerCount), boardSize: playerCount }),
     [playerCount],
   );
 
-  // Which agent plays each seat. Defaults to two local humans.
+  // A new table starts with local humans in every seat.
   const [agentSel, setAgentSel] = useState<Record<string, string>>({
     cyan: 'human-loc',
     yellow: 'human-loc',
@@ -75,6 +82,11 @@ export default function App() {
     purple: 'human-loc',
   });
 
+  /**
+   * Instantiate the current player selection for each occupied seat.
+   *
+   * @returns Color-to-agent map for the next game.
+   */
   const agents = useMemo(() => {
     const map: AgentMap = {};
     for (const c of config.playerColors) {
@@ -83,11 +95,11 @@ export default function App() {
     return map;
   }, [config, agentSel]);
 
-  // const pattern = generatePathPattern();
-
-  // Rebuilds when the agent map changes -> selecting an agent for a seat starts a new game.
-  // The recorder shares the orchestrator's lifetime; the orchestrator drives it through
-  // the GameRecorderLike seam (begin on construction/reset, recordMove, finalize).
+  /**
+    * Create a paused game with a new pattern and matching recorder.
+    *
+    * @returns Orchestrator and recorder sharing the same player configuration.
+    */
   const { orch, recorder } = useMemo(() => {
     const recorder = new GameRecorder({ agents: agentInfoMap(agents) });
     const orch = new GameOrchestrator({
@@ -118,6 +130,12 @@ export default function App() {
   const [viewIndex, setViewIndex] = useState<ViewIndex>(null);
   useEffect(() => setViewIndex(null), [orch]); // new game starts live
 
+  /**
+   * Change the displayed move without applying or undoing a turn.
+   *
+   * @param action - Back, forward or return to live play.
+   * @returns No value.
+   */
   const nav = (action: HistoryAction) =>
     setViewIndex((v) =>
       navigateHistory(

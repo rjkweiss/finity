@@ -1,14 +1,9 @@
-// Replay viewer (the History tab). Loads a GameRecord — the last finished
-// game, the in-progress game, or an imported .json — and reconstructs every position
-// by folding the ENGINE's applyMove over the recorded moves from the record's
-// initialState. Nothing is trusted from the file beyond inputs: what you see is what
-// the engine derives, which is exactly the fidelity guarantee the BGA replay
-// validator establishes for scraped records.
-//
-// index semantics: 0 = initial position, i = position after move i. The move list's
-// entry i is therefore "current" when index === i + 1.
+/**
+ * @file Load a saved or live record into a separate replay timeline with stepping, autoplay and JSON
+ * export.
+ */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FinityGameState, GameRecord } from '@finity/engine';
 import { applyMove } from '@finity/engine';
 import { computeLayout } from '../rendering/layout';
@@ -23,7 +18,11 @@ export interface ReplayViewProps {
     /** Most recently FINISHED game (App updates this on game:over). Auto-loaded
      *  when the view has nothing loaded yet. */
     latestRecord?: GameRecord | null;
-    /** Snapshot of the game currently being played (may be mid-game). */
+    /**
+     * Read the recorder's current snapshot.
+     *
+     * @returns Latest record, or null without an active game.
+     */
     getLiveRecord?: () => GameRecord | null;
 }
 
@@ -32,8 +31,13 @@ interface Loaded {
     states: FinityGameState[]; // length = moves.length + 1
 }
 
-/** Engine-faithful reconstruction. Throws if the record doesn't replay (foreign or
- *  corrupted JSON) — the caller surfaces that as an error banner. */
+/**
+ * Apply recorded actions in order without independently checking legal list membership.
+ *
+ * @param record - Parsed record with an initial position and ordered moves.
+ * @returns Record and one state per position, starting with the initial state.
+ * @throws If the engine cannot apply a recorded action.
+ */
 function reconstruct(record: GameRecord): Loaded {
     const states: FinityGameState[] = [record.initialState];
     let s = record.initialState;
@@ -44,6 +48,12 @@ function reconstruct(record: GameRecord): Loaded {
     return { record, states };
 }
 
+/**
+ * Manage a replay independently of the live orchestrator.
+ *
+ * @param props - Optional most recent completed record and live snapshot provider.
+ * @returns Record import, navigation and playback controls with the reconstructed board.
+ */
 export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewProps) {
     const [loaded, setLoaded] = useState<Loaded | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -51,7 +61,14 @@ export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewPr
     const [playing, setPlaying] = useState(false);
     const listRef = useRef<HTMLDivElement>(null);
 
-    const load = (record: GameRecord, atIndex?: number) => {
+    /**
+     * Build a paused timeline and display a replay error if reconstruction fails.
+     *
+     * @param record - Record to open.
+     * @param atIndex - Optional nonnegative position index capped at the last state.
+     * @returns No value.
+     */
+    const load = useCallback((record: GameRecord, atIndex?: number) => {
         try {
             const l = reconstruct(record);
             setLoaded(l);
@@ -61,13 +78,12 @@ export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewPr
         } catch (e) {
             setError(`Record failed to replay through the engine: ${e instanceof Error ? e.message : String(e)}`);
         }
-    };
+    }, []);
 
     // Auto-load the most recent finished game when the tab opens empty.
     useEffect(() => {
         if (!loaded && latestRecord) load(latestRecord);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [latestRecord]);
+    }, [latestRecord, loaded, load]);
 
     // Autoplay: advance one position per tick, stop at the end.
     useEffect(() => {
@@ -81,7 +97,6 @@ export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewPr
     }, [playing, index, loaded]);
 
     // Keep the current move visible in the list by adjusting ONLY the list box's own scrollTop.
-    // scrollIntoView() scrolls ancestor containers and the page too
     useEffect(() => {
         const box = listRef.current;
         if (!box) return;
@@ -94,6 +109,12 @@ export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewPr
         else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
     }, [index]);
 
+    /**
+     * Read the first selected JSON file and surface parsing errors.
+     *
+     * @param e - File input event whose value is cleared to allow reimport.
+     * @returns No value.
+     */
     const onImportFile = (e: { target: { files: FileList | null; value: string } }) => {
         const file = e.target.files?.[0];
         e.target.value = ''; // allow re-importing the same file
@@ -105,6 +126,11 @@ export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewPr
             );
     };
 
+    /**
+     * Open the current snapshot at its last move or explain its absence.
+     *
+     * @returns No value.
+     */
     const onLoadLive = () => {
         const r = getLiveRecord?.();
         if (r) load(r, r.moves.length); // jump to the latest position
@@ -114,9 +140,12 @@ export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewPr
     const record = loaded?.record ?? null;
     const states = loaded?.states ?? [];
 
-    // Same geometry contract as PlayView: the canvas consumes a layout computed
-    // reactively from the loaded record's board size (a 3p record replays on a 3p
-    // board even if the Play tab is set to 2p).
+
+    /**
+     * Choose geometry using the loaded record's own table size.
+     *
+     * @returns Layout for the replay or null before loading.
+     */
     const layout = useMemo(
         () => (record ? computeLayout(record.config.boardSize) : null),
         [record],
@@ -125,6 +154,11 @@ export default function ReplayView({ latestRecord, getLiveRecord }: ReplayViewPr
     const last = states.length - 1;
     const atEnd = index >= last;
 
+    /**
+     * Describe the saved outcome or the absence of a result.
+     *
+     * @returns Result line, or null before loading.
+     */
     const resultLine = useMemo(() => {
         if (!record) return null;
         if (!record.result) return 'In progress (no result recorded)';

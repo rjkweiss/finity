@@ -17,14 +17,14 @@ import {
     type PlayerColor,
     type StationName,
 } from '@finity/engine';
+import { CompetitiveMctsAgent } from '../src/competitive/mcts-agent';
+import { mcts, type CompetitiveMctsResult } from '../src/competitive/mcts';
+import { explainPosition as explainCompetitivePosition } from '../src/competitive/evaluate';
 import {
-    CompetitiveMctsAgent,
-    competitiveMcts as mcts,
-    type CompetitiveMctsResult,
     createBuiltinAgent,
-    explainCompetitivePosition,
     MCTSAgent,
     MinimaxAgent,
+    HardAgent,
     MoveAbortedError,
 } from '../src';
 import { evaluatePosition } from '../src/competitive/evaluate';
@@ -119,16 +119,19 @@ function play(s: FinityGameState, indices: number[]) {
     return indices.reduce((board, i) => applyMove(board, legalMoves(board)[i]), s);
 }
 
-describe('Competitive MCTS in the built-in registry', () => {
+describe('Experimental MCTS and the built-in registry', () => {
     it('preserves existing agents and rejects incompatible tables', () => {
-        for (const level of ['easy', 'medium', 'hard'] as const) {
+        for (const level of ['easy', 'medium'] as const) {
             expect(createBuiltinAgent(level, 2)).toBeInstanceOf(MinimaxAgent);
             expect(createBuiltinAgent(level, 3)).toBeInstanceOf(MCTSAgent);
             expect(createBuiltinAgent(level, 4)).toBeInstanceOf(MCTSAgent);
         }
-        for (const n of [3, 4])
-            expect(createBuiltinAgent('competitive-mcts', n, 42)).toBeInstanceOf(CompetitiveMctsAgent);
-        for (const n of [2, 5]) expect(() => createBuiltinAgent('competitive-mcts', n)).toThrow(/three or four/);
+        for (const n of [2, 3, 4]) {
+            expect(createBuiltinAgent('hard', n)).toBeInstanceOf(HardAgent);
+            // @ts-expect-error The historical identifier is also rejected at runtime.
+            expect(() => createBuiltinAgent('competitive-mcts', n)).toThrow(/Unknown difficulty/);
+        }
+        expect(() => createBuiltinAgent('medium', 5)).toThrow(/two, three or four/);
     });
     for (const n of [3, 4] as const) {
         it('returns a repeatable legal action for ' + n + ' seats and leaves the board intact', async () => {

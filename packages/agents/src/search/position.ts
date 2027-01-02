@@ -1,3 +1,8 @@
+/**
+ * @file Index holdings, arrow directions, station control and channel capacity for repeated
+ * evaluation within a position.
+ */
+
 import { basePostStation, SLOT_TO_STATIONS, stationControlledBy } from '@finity/engine';
 import type { FinityGameState, PlayerColor, StationName } from '@finity/engine';
 import { index, kind, popcount } from './routes';
@@ -40,6 +45,14 @@ for (let have = 0; have < 16; have++) {
         additional[(have << 4) | need] = popcount(need & ~(have | canFlip));
     }
 }
+
+/**
+ * Build compact masks and per-link capacity tables from the board.
+ *
+ * @param state - Current game position.
+ * @param basePressure - Enable two-player pressure scoring around opposing bases.
+ * @returns Position retaining the input state and indexed player holdings.
+ */
 export function describe(state: FinityGameState, basePressure = DEFAULT_BASE_PRESSURE): Position {
     const players = state.config.playerColors.map((color): Holdings => ({
         color, base: basePostStation(state, color)!, count: 0,
@@ -103,6 +116,13 @@ export function describe(state: FinityGameState, basePressure = DEFAULT_BASE_PRE
         players, controller, present, arrows, free, shortage, added, occupied, pairingRisk, arrowCount,
     };
 }
+
+/**
+ * Read the endpoint indicated by an arrow's direction bit.
+ *
+ * @param k - Encoded arrow kind.
+ * @returns Destination station name.
+ */
 export function destination(k: number): StationName {
     return SLOT_TO_STATIONS[3 * (k >>> 2)][1 - (k & 1)];
 }

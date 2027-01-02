@@ -1,24 +1,8 @@
 """
-Finity RL - masked PPO, one learner for every condition.
-
-Run from the repo root:
-    python tools/rl/python/train_ppo.py --name baseline-easy --opponents easy \
-        --total-steps 500000
-
-Every setting is a flag (see PPOConfig); the run directory keeps the exact
-config. Nothing here knows about heuristics: shaping, extra features and
-priors will be switches in the Node environment, so the learner stays
-identical across conditions.
-
-What runs where: the games (engine, encoders, Easy and Medium) are Node
-processes on the CPU. Every tensor operation here runs on MPS (default) with a
-CPU fallback only where MPS does not exist.
-
-Outputs in runs/<name>/ (under --out-dir):
-    config.json    the config plus git commit, torch and python versions
-    metrics.csv    one row per iteration (training episodes, losses, speed)
-    eval.csv       paired-seat evaluation rows (see evaluation.py)
-    ckpt_<n>.pt    checkpoints, and final.pt at the end
+Train a masked actor-critic with clipped PPO, optional initialization weights
+and paired evaluation. Each run stores its configuration, metrics, paired
+evaluations and checkpoints under the output directory.
+Keep generated files separate from the checked-in browser model.
 """
 from __future__ import annotations
 
@@ -48,6 +32,10 @@ SHAPING = ("none", "full", "race-urgency", "own")
 
 @dataclass
 class PPOConfig:
+    """
+    Collect environment, rollout, optimization and evaluation
+    settings for a PPO run.
+    """
     name: str = "baseline"
     seed: int = 1
     device: str = "mps"                 # mps | cpu | auto
@@ -83,6 +71,14 @@ class PPOConfig:
     out_dir: str = "runs"
 
     def validate(self) -> None:
+        """
+        Check supported choices and rollout and minibatch compatibility.
+        Returns:
+            None.
+        Raises:
+            ValueError: Training settings are invalid or one full
+            rollout cannot fit.
+        """
         if self.device not in ("mps", "cpu", "auto"):
             raise ValueError("device must be mps, cpu or auto")
         for kind in list(self.opponents) + list(self.eval_opponents):
@@ -124,7 +120,20 @@ EVAL_FIELDS = [
 
 
 def git_stamp() -> dict:
+    """
+    Record the revision and working-tree status when available.
+    Returns:
+        Commit identifier and dirty flag, with an empty revision if
+        Git is unavailable.
+    """
     def run(*args: str) -> str:
+        """
+        Read a short Git query for experiment metadata.
+        Args:
+            *args: Git subcommand and its arguments.
+        Returns:
+            Stripped standard output or an empty string on invocation failure.
+        """
         try:
             return subprocess.run(
                 ["git", *args],
@@ -151,8 +160,17 @@ def ppo_update(
     device
 ) -> dict:
     """
-    Several epochs of clipped-objective minibatch updates on one rollout.
-    Every minibatch has the same shape.
+    Optimize the clipped objective over shuffled, equal-size minibatches.
+    Args:
+        model: Actor and critic modified in place.
+        optimizer: Optimizer for the trainable parameters.
+        buf: Completed rollout with behavior-policy statistics.
+        advantages: Per-decision advantage estimates.
+        returns: Corresponding value targets.
+        cfg: PPO coefficients and epoch and batch settings.
+        device: PyTorch device for this computation.
+    Returns:
+        Mean policy, value, entropy and divergence metrics for the update.
     """
     obs = torch.as_tensor(buf.flat("obs"), device=device)
     masks = torch.as_tensor(buf.flat("masks"), device=device)
@@ -217,13 +235,18 @@ def load_init(
     model, path: str, obs_dim: int, action_count: int, hidden: int
 ) -> dict:
     """
-    Copy a checkpoint's network weights into `model`;
-    returns what the checkpoint says about itself.
-
-    Only the network is taken, not the optimizer or the step counters:
-    a continued run starts its own learning-rate schedule and counts its own
-    steps. Refuses a checkpoint trained on a different board encoding or
-    network size, since its weights would mean something else.
+    Load compatible network weights while leaving optimizer state and
+    training counters fresh.
+    Args:
+        model: Network to initialize in place.
+        path: Trusted checkpoint path.
+        obs_dim: Number of features per observation.
+        action_count: Number of action IDs before masking.
+        hidden: Expected hidden layer width.
+    Returns:
+        Source run and checkpoint metadata.
+    Raises:
+        ValueError: Observation, action or hidden dimensions disagree.
     """
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     if ckpt["obs_dim"] != obs_dim or ckpt["action_count"] != action_count:
@@ -248,9 +271,22 @@ def load_init(
 
 def make_act_fn(model, device):
     """
-    Greedy policy for evaluation: numpy in, numpy out.
+    Bind a model and device for greedy NumPy evaluation.
+    Args:
+        model: Masked actor-critic network.
+        device: PyTorch device for this computation.
+    Returns:
+        Policy callable returning NumPy action IDs.
     """
     def act_fn(obs: np.ndarray, masks: np.ndarray) -> np.ndarray:
+        """
+        Choose the highest-scoring allowed action in each row.
+        Args:
+            obs: NumPy observation matrix with one row per environment.
+            masks: Boolean mask of legal action IDs per environment.
+        Returns:
+            One NumPy action ID per observation.
+        """
         with torch.no_grad():
             action, _, _ = model.act(
                 torch.as_tensor(obs, device=device),
@@ -262,6 +298,14 @@ def make_act_fn(model, device):
 
 
 def train(cfg: PPOConfig) -> Path:
+    """
+    Collect rollouts, optimize the network and write run metadata and periodic
+    evaluations.
+    Args:
+        cfg: PPO training configuration.
+    Returns:
+        Run directory with metrics and checkpoints.
+    """
     cfg.validate()
     run_dir = Path(cfg.out_dir) / cfg.name
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -341,6 +385,14 @@ def train(cfg: PPOConfig) -> Path:
         env_steps = 0
 
         def checkpoint(name: str, iteration: int) -> None:
+            """
+            Save network state and progress under a run-relative name.
+            Args:
+                name: Checkpoint file name.
+                iteration: Completed PPO iteration.
+            Returns:
+                None.
+            """
             torch.save({
                 "model": model.state_dict(),
                 "optimizer": optimizer.state_dict(),
@@ -352,6 +404,13 @@ def train(cfg: PPOConfig) -> Path:
             }, run_dir / name)
 
         def evaluate(iteration: int) -> None:
+            """
+            Log paired-seat results for the current policy.
+            Args:
+                iteration: Iteration associated with the evaluation.
+            Returns:
+                None.
+            """
             nonlocal eval_env
             if eval_env is None:
                 eval_env = FinityVecEnv(
@@ -388,6 +447,14 @@ def train(cfg: PPOConfig) -> Path:
                     f"cap{r['capped']}) in {time.perf_counter() - t0:.0f}s")
 
         def act_fn(o, m):
+            """
+            Sample actions and pack rollout statistics for the CPU buffer.
+            Args:
+                o: NumPy observation matrix with one row per environment.
+                m: Boolean mask of legal action IDs per environment.
+            Returns:
+                NumPy action IDs, log probabilities and value estimates.
+            """
             with torch.no_grad():
                 action, logp, value = model.act(
                     torch.as_tensor(o, device=device),
@@ -399,6 +466,13 @@ def train(cfg: PPOConfig) -> Path:
             return packed[0].astype(np.int64), packed[1], packed[2]
 
         def value_fn(o):
+            """
+            Run the critic without sampling a move.
+            Args:
+                o: NumPy observation matrix with one row per environment.
+            Returns:
+                One NumPy value estimate per observation.
+            """
             with torch.no_grad():
                 return model.value(
                     torch.as_tensor(o, device=device)).cpu().numpy()
@@ -492,6 +566,13 @@ def train(cfg: PPOConfig) -> Path:
 
 
 def parse_args(argv=None) -> PPOConfig:
+    """
+    Read command-line options for the PPO trainer.
+    Args:
+        argv: Optional argument list, defaulting to the process arguments.
+    Returns:
+        PPOConfig populated from arguments and defaults.
+    """
     parser = argparse.ArgumentParser(
         description="Masked PPO for Finity (one learner for every condition)."
     )

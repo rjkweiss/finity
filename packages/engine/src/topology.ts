@@ -1,13 +1,6 @@
 /**
- * Finity Game Engine — Board Topology
- *
- * Static, precomputed board data. No rendering, no pixel positions.
- * All data here is immutable after construction.
- *
- * Three naming systems for stations:
- *   Coordinate: "-1,0" (internal math)
- *   Compass:    "NW"   (human-facing)
- *   Numeric:    6      (ring-ordered, compact)
+ * @file Map station names, numbers and coordinates to the active board, bridge channels and
+ * interfering slots.
  */
 
 import type {
@@ -55,14 +48,24 @@ export const NUMBER_TO_NAME: Record<StationNumber, StationName> = Object.fromEnt
     Object.entries(NAME_TO_NUMBER).map(([k, v]) => [v, k])
 ) as Record<StationNumber, StationName>;
 
-/** Convert any station identifier to compass name */
+/**
+ * Normalize one of the supported station identifiers.
+ *
+ * @param id - Known compass name, coordinate string or station number.
+ * @returns Compass name or center identifier.
+ */
 export function toStationName(id: StationCoord | StationName | StationNumber): StationName {
     if (typeof id === 'number') return NUMBER_TO_NAME[id as StationNumber];
     if (id in COORD_TO_NAME) return COORD_TO_NAME[id as StationCoord];
     return id as StationName; // already a compass name
 }
 
-/** Convert compass name to coordinate */
+/**
+ * Look up a station's board coordinate.
+ *
+ * @param name - Compass name or center identifier.
+ * @returns Coordinate string for the station.
+ */
 export function toCoord(name: StationName): StationCoord {
     return NAME_TO_COORD[name];
 }
@@ -251,14 +254,20 @@ export const SLOT_NEIGHBORS: number[][] = Array.from({ length: 24 }, (_, i) => {
 }).flat();
 
 /**
- * Get the interference list for a slot (empty array if no interferences)
+ * Find slots blocked by an arrow at the given location.
+ *
+ * @param slotId - Arrow slot ID.
+ * @returns Interfering slot IDs, or an empty array if none.
  */
 export function getSlotInterferences(slotId: number): number[] {
     return SLOT_INTERFERENCES[slotId] ?? [];
 }
 
 /**
- * Get the neighbor slots (same station-pair triplet)
+ * Look up the parallel channels of a connection.
+ *
+ * @param slotId - Slot within the three-channel connection.
+ * @returns Other slot IDs for this pair, or an empty array.
  */
 export function getSlotNeighbors(slotId: number): number[] {
     return SLOT_NEIGHBORS[slotId] ?? [];
@@ -274,7 +283,12 @@ export function getSlotNeighbors(slotId: number): number[] {
  */
 export const SLOT_TO_STATIONS: [StationName, StationName][] = buildSlotStationMap();
 
-/** Channel of a slot within its three-slot group */
+/**
+ * Find a slot's side in its station pair.
+ *
+ * @param slotId - Bridge slot ID.
+ * @returns L, C or R, defaulting to C for unknown slots.
+ */
 export const slotChannel = (slotId: number): Channel => {
     const pair = SLOT_TO_STATIONS[slotId];
     const channels = pair && STATION_SLOTS[pair[0]]?.[pair[1]];
@@ -288,7 +302,10 @@ export const slotChannel = (slotId: number): Channel => {
 }
 
 /**
- * Human-readable name for a slot: the station pair it bridges plus the channel
+ * Format a channel for a move log.
+ *
+ * @param slotId - Slot ID to describe.
+ * @returns Station pair and channel label, falling back to the numeric slot.
  */
 export const slotName = (slotId: number): string => {
     const pair = SLOT_TO_STATIONS[slotId];
@@ -299,6 +316,11 @@ export const slotName = (slotId: number): string => {
     return `${pair[0]}-${pair[1]} ${label}`;
 };
 
+/**
+ * Invert the adjacency table once, retaining the first orientation seen.
+ *
+ * @returns Endpoint pair indexed by slot ID.
+ */
 function buildSlotStationMap(): [StationName, StationName][] {
     const result: [StationName, StationName][] = new Array(72);
     const seen = new Set<number>();
@@ -322,15 +344,17 @@ function buildSlotStationMap(): [StationName, StationName][] {
 // =============================================================
 
 /**
- * Build the complete topology for a given player count.
- * This is called once per game setup and the result is immutable.
+ * Restrict the full topology to the selected table size.
+ *
+ * @param playerCount - Initial number of seats, two through four.
+ * @returns Active stations, start locations and slot mappings for that table.
  */
 export function buildTopology(playerCount: 2 | 3 | 4): BoardTopology {
     const stations = STATIONS_BY_PLAYER_COUNT[playerCount];
     const startStations = START_STATIONS[playerCount];
 
     // Filter station slots to only include active stations
-    const stationSlotMapping: BoardTopology['stationSlotMapping'] = {} as any;
+    const stationSlotMapping = {} as BoardTopology['stationSlotMapping'];
     for (const station of stations) {
         const neighbors = STATION_SLOTS[station];
         if (neighbors) {

@@ -1,8 +1,7 @@
-// packages/agents/src/scripted-agent.ts
-//
-// STEP 2 — A trivial agent that plays moves from a predetermined list, in order.
-// It is the instrument that lets the orchestrator (step 3) be tested with zero UI
-// and zero human, and it is what replays a recorded game in step 4.
+/**
+ * @file Play a supplied action sequence with optional delays and explicit behavior when the script
+ * runs out.
+ */
 
 import type { FinityGameState, MoveAction, PlayerColor } from '@finity/engine';
 import { MoveAbortedError, type AbortReason, type MoveContext, type PlayerAgent } from './interface';
@@ -29,6 +28,12 @@ export class ScriptedAgent implements PlayerAgent {
     private readonly onExhausted: 'throw' | 'hang';
     private cursor = 0;
 
+    /**
+     * Start a script at its first move.
+     *
+     * @param moves - Ordered actions, retained by reference.
+     * @param opts - Identity, delay in milliseconds and exhaustion behavior.
+     */
     constructor(moves: readonly MoveAction[], opts: ScriptedAgentOptions = {}) {
         this.moves = moves;
         this.id = opts.id ?? 'scripted';
@@ -37,11 +42,23 @@ export class ScriptedAgent implements PlayerAgent {
         this.onExhausted = opts.onExhausted ?? 'throw';
     }
 
-    /** Remaining moves not yet played. */
+    /**
+     * Count actions left in the script.
+     *
+     * @returns Sequence length minus actions already returned.
+     */
     get remaining(): number {
         return this.moves.length - this.cursor;
     }
 
+    /**
+     * Consume the next scripted action after the optional delay.
+     *
+     * @param _color - Seat supplied by the caller and ignored by the script.
+     * @param _state - Position supplied by the caller and ignored by the script.
+     * @param ctx - Zero-based move index and abort signal supplied by the orchestrator.
+     * @returns Promise of the next move. On exhaustion it rejects or stays pending as configured.
+     */
     async move(_color: PlayerColor, _state: FinityGameState, ctx: MoveContext): Promise<MoveAction> {
         throwIfAborted(ctx.signal);
 
@@ -64,18 +81,38 @@ export class ScriptedAgent implements PlayerAgent {
     }
 }
 
+/**
+ * Stop before consuming a scripted action.
+ *
+ * @param signal - Optional signal for cancelling this search or operation.
+ * @returns No value.
+ * @throws MoveAbortedError when already cancelled.
+ */
 function throwIfAborted(signal: AbortSignal): void {
     if (signal.aborted) {
         throw new MoveAbortedError(signal.reason as AbortReason | undefined);
     }
 }
 
+/**
+ * Wait for the configured pause while listening for cancellation.
+ *
+ * @param ms - Delay in milliseconds.
+ * @param signal - Optional signal for cancelling this search or operation.
+ * @returns Promise resolving after the delay or rejecting on abort.
+ */
 function delay(ms: number, signal: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
         const t = setTimeout(() => {
             signal.removeEventListener('abort', onAbort);
             resolve();
         }, ms);
+
+        /**
+         * Clear the pending timer and reject the delay promise.
+         *
+         * @returns No value.
+         */
         const onAbort = () => {
             clearTimeout(t);
             reject(new MoveAbortedError(signal.reason as AbortReason | undefined));

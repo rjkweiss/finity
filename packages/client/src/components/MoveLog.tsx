@@ -1,8 +1,7 @@
-// Step-by-step play log. Subscribes to the orchestrator's turn:end / game:over
-// events and renders one human-readable line per applied move — this is what makes
-// AI-vs-AI games legible move by move (paired with the orchestrator's turnDelayMs).
-// Clears itself on reset (moveHistory back to 0) and when the orchestrator is
-// replaced by a seat change.
+/**
+ * @file Display turn and outcome events as selectable log entries that can highlight earlier
+ * actions.
+ */
 
 import { useEffect, useRef, useState } from 'react';
 import { MoveAction, slotName } from '@finity/engine';
@@ -10,6 +9,12 @@ import type { GameOrchestrator } from '../orchestrator';
 import { moveCategory, primaryTarget } from '../rendering/moveInputHandler';
 
 
+/**
+ * Format a move for the text following the actor's name.
+ *
+ * @param move - Recorded engine action.
+ * @returns Action phrase with the relevant station, slot or arrow direction.
+ */
 export function describeMove(move: MoveAction): string {
     const target = primaryTarget(move);
     const where =
@@ -54,13 +59,32 @@ interface LogEntry {
 
 export interface MoveLogProps {
     orchestrator: GameOrchestrator;
-    /** Hovering a line marks that move on the board */
+
+    /**
+     * Change the board's hover mark.
+     *
+     * @param move - Action under the pointer, or null to clear the mark.
+     * @returns No value.
+     */
     onHover?: (move: MoveAction | null) => void;
-    /** Clicking a line shows the position right after that move */
+
+    /**
+     * Request the position immediately after an entry.
+     *
+     * @param moveIndex - Zero-based index of the selected move.
+     * @returns No value.
+     */
     onSelect?: (moveIndex: number) => void;
     /** The move whose resulting position is on the board, when viewing history */
     viewedMoveIndex?: number | null;
 }
+
+/**
+ * Subscribe to the current game and track completed turns and results.
+ *
+ * @param props - Orchestrator, optional event callbacks and highlighted move index.
+ * @returns Scrollable move list with hover and selection support.
+ */
 export default function MoveLog({ orchestrator, onHover, onSelect, viewedMoveIndex }: MoveLogProps) {
     const [entries, setEntries] = useState<LogEntry[]>([]);
     const listRef = useRef<HTMLDivElement>(null);

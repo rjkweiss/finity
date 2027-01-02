@@ -1,4 +1,7 @@
-/** One independent, seeded game per line. Use matches.py to schedule multiple workers. */
+/**
+ * @file Process one scheduled match per input line, recording legal move indices, recommendations
+ * and search statistics.
+ */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -9,6 +12,13 @@ import { start, outcome, type Episode, type Size } from './records';
 
 type Profile = 'medium' | 'hard' | 'variant';
 
+/**
+ * Load model and search options from worker environment variables.
+ *
+ * @param name - Environment prefix for the player being configured.
+ * @returns Hard search options including any explicit model.
+ * @throws If overrides attempt to change a schedule-controlled option.
+ */
 function profile(name: 'HARD' | 'VARIANT'): HardOptions {
     const path = process.env[name + '_MODEL'];
     const settings = JSON.parse(process.env[name + '_CONFIG'] || '{}');
@@ -35,6 +45,15 @@ interface Job {
 
 type Result = SearchResult<'minimax' | 'mcts'>;
 
+/**
+ * Occasionally sample an early alternative while preserving tactical decisions.
+ *
+ * @param r - Completed search result.
+ * @param ply - Zero-based move number.
+ * @param jitter - Opening exploration probability.
+ * @param rng - Seeded random fraction generator.
+ * @returns Recommended action or a sampled opening alternative.
+ */
 function choose(r: Result, ply: number, jitter: number, rng: () => number) {
     // Vary openings without overriding wins, proven results or emergency replies.
     if (ply >= 16 || !jitter || r.stats.stop === 'win' || r.proof || r.cover || rng() >= jitter) return r.move;
@@ -44,6 +63,13 @@ function choose(r: Result, ply: number, jitter: number, rng: () => number) {
     return pool.length > 1 ? pool[1 + Math.floor(rng() * (pool.length - 1))].move : r.move;
 }
 
+/**
+ * Run a scheduled game up to the first finish, terminal result or move cap.
+ *
+ * @param job - One schedule entry with players, pattern, budget, seed and limits.
+ * @returns Job metadata, episode trajectory, per-turn counters and elapsed seconds.
+ * @throws For an invalid schedule or recommendation missing from the legal list.
+ */
 function play(job: Job) {
     const { size, pattern, cap, players, seed, jitter } = job;
     assert(players.length === size && players.every(p => ['hard', 'variant', 'medium'].includes(p)));
@@ -67,6 +93,13 @@ function play(job: Job) {
             : size === 2 ? minimax(state, limit) : mcts(state, limit);
         const elapsed = performance.now() - ms;
         const legal = legalMoves(state);
+
+        /**
+         * Resolve a search action against the current engine list.
+         *
+         * @param m - Action to match structurally.
+         * @returns Zero-based legal index, or −1 if the move is absent.
+         */
         const index = (m: MoveAction) => legal.findIndex(v => isDeepStrictEqual(v, m));
         const recommended = index(result.move);
         assert(recommended >= 0);
@@ -85,6 +118,11 @@ function play(job: Job) {
     return { ...job, ...rec, stats, seconds: (performance.now() - began) / 1000 };
 }
 
+/**
+ * Read scheduled jobs from standard input and print each result as a JSON line.
+ *
+ * @returns Promise resolving when input closes, rejected on a failed game or malformed request.
+ */
 async function run() {
     const stream = createInterface({ input: process.stdin, crlfDelay: Infinity });
     for await (const line of stream) {

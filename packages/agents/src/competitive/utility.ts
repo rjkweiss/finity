@@ -1,11 +1,21 @@
+/**
+ * @file Reward multiplayer placements in root seat order and estimate the remaining race from
+ * protected networks.
+ */
+
 import type { FinityGameState } from '@finity/engine';
 import type { Evaluation, Assessment } from './evaluate';
 import { index, popcount } from './routes';
 import { destination } from './position';
 import { settled } from './common';
+
+
 /**
- * The multiplayer game rewards a protected cluster. Score useful links only
- * once per pair and prefer stations whose high points we can defend.
+ * Score protected pairs, fallback plans and immediate finishing pressure.
+ *
+ * @param e - Evaluation of the current position.
+ * @param a - Seat assessment to score.
+ * @returns Heuristic strength, or negative infinity for a finished player.
  */
 export function raceStrength(e: Evaluation, a: Assessment) {
     if (a.player.finished) return -Infinity;
@@ -26,9 +36,13 @@ export function raceStrength(e: Evaluation, a: Assessment) {
 }
 
 /**
- * Utilities stay in absolute seat order throughout the tree. Winning the next
- * available rank gets 80% of the value. Beating other active players accounts
- * for the rest, so play remains meaningful after the first finisher.
+ * Allocate tied places evenly and estimate open ones, assigning 80 percent of the reward to the next
+ * rank at the root.
+ *
+ * @param root - Root position defining eligible seats.
+ * @param s - Simulated position to score.
+ * @param evaluate - Lazy assessment for unsettled positions.
+ * @returns Vector in original seat order, all zeros after repetition.
  */
 export function utilities(root: FinityGameState, s: FinityGameState, evaluate: () => Evaluation): number[] {
     const colors = root.config.playerColors;
@@ -38,6 +52,13 @@ export function utilities(root: FinityGameState, s: FinityGameState, evaluate: (
     if (s.endReason === 'repetition') return out;
     let rank = 0;
     const first = 0.8;
+
+    /**
+     * Convert a finishing position into a share of the available reward.
+     *
+     * @param r - Zero-based rank among players active at the root.
+     * @returns First-place bonus plus the fraction earned for players beaten.
+     */
     const place = (r: number) => (r === 0 ? first : 0) + (1 - first) * (n - 1 - r) / (n - 1);
     const groups = settled(s) && s.ranking ? s.ranking : s.winners.map(c => [c]);
     const remaining = new Set(field);

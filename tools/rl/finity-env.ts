@@ -1,35 +1,11 @@
 /**
- * Finity RL — Headless environment
- *
- * Wraps the pure engine in the interface a learner expects (reset / step /
- * observation / legal-action mask / reward) with no UI and no browser. The
- * opponent lives INSIDE the environment, so from the learner's side this is a
- * single-agent problem: step(action) applies the learner's move, lets the
- * opponent reply, and returns the next position the learner has to decide on.
- *
- * Choices, each backed by a measurement in docs/rl/design.md:
- *
- *  - The engine is driven directly (createGame / applyMove / legalMoves), not
- *    through GameOrchestrator. The orchestrator adds timers, events and a
- *    recorder an RL loop does not want, but its RULES are mirrored exactly:
- *    agents get a structuredClone of the state, an opponent's illegal move is
- *    an error, and a game is cut at maxMoves after the move that reaches it.
- *  - Every random draw derives from one seed (pattern, seat, opponent choice,
- *    opponent RNG), so reset({ seed }) replays the same game.
- *  - An illegal action index THROWS. Masking makes it impossible unless the
- *    learner or the mask plumbing is broken, and a silent penalty would hide
- *    that bug inside the reward signal.
- *  - Hitting maxMoves is `truncated`, not `terminated`: the cap is a harness
- *    limit, not a rule, and a learner must bootstrap through it. Everything
- *    the engine itself ends (win, forced draw, repetition) is `terminated`.
- *  - The base reward is terminal only (+1 win, -1 loss, 0 draw). Heuristic
- *    shaping is a separate, optional hook, because heuristics are the variable
- *    under study and must be switched on and off cleanly.
+ * @file Expose two-player Finity as learner decisions with seeded opponents, legal action IDs and
+ * optional reward shaping.
  */
 
 import type { ArrowColor, FinityGameState, GameConfig, MoveAction, PlayerColor } from '@finity/engine';
 import { applyMove, createGame, generatePathPattern } from '@finity/engine';
-import { RandomAgent, WeightedRandomAgent, createBuiltinAgent, type PlayerAgent } from '@finity/agents';
+import { RandomAgent, WeightedRandomAgent, MinimaxAgent, type PlayerAgent } from '@finity/agents';
 import { encodeObservation, encodeMove, legalActions, makeLayout, type BoardLayout, type LegalActions } from './rl-encoding';
 
 // =============================================================
@@ -37,8 +13,19 @@ import { encodeObservation, encodeMove, legalActions, makeLayout, type BoardLayo
 // does not have to import the client orchestrator that file depends on)
 // =============================================================
 
+/**
+ * Draw a random sample.
+ *
+ * @returns One fraction in [0, 1).
+ */
 export type Rng = () => number;
 
+/**
+ * Initialize a repeatable pseudorandom stream.
+ *
+ * @param seed - Initial generator state.
+ * @returns Stateful random fraction generator.
+ */
 export function mulberry32(seed: number): Rng {
     let a = seed >>> 0;
     return () => {
@@ -49,6 +36,13 @@ export function mulberry32(seed: number): Rng {
     };
 }
 
+/**
+ * Derive independent episode and component seeds.
+ *
+ * @param parent - Parent random seed.
+ * @param parts - Numeric keys in order, such as episode and component indices.
+ * @returns Mixed unsigned seed.
+ */
 export function deriveSeed(parent: number, ...parts: number[]): number {
     let h = parent >>> 0;
     for (const p of parts) {
@@ -67,11 +61,12 @@ export type OpponentKind = 'random' | 'weighted' | 'easy' | 'medium';
 export const OPPONENT_KINDS: readonly OpponentKind[] = ['random', 'weighted', 'easy', 'medium'];
 
 /**
- * Extra reward added to the terminal reward at every learner decision point.
- * `prev` is the position the learner just moved from, `next` the position it
- * now faces (or the final position). Potential-based shaping, gamma * phi(next)
- * - phi(prev) with phi = 0 at game end, is the form that provably keeps the
- * optimal policy; the env does not enforce that, the caller chooses.
+ * Compute an extra reward across a learner decision.
+ *
+ * @param prev - Position before the learner moved.
+ * @param next - Position after the move and any opponent replies.
+ * @param me - Learner's color.
+ * @returns Bonus added to the outcome reward.
  */
 export type ShapingFn = (prev: FinityGameState, next: FinityGameState, me: PlayerColor) => number;
 
@@ -89,9 +84,11 @@ export interface EnvConfig {
      */
     drawReward?: number;
     /**
-     * Replace how opponents are built (default: the built-in agents). Tests use
-     * it to inject a misbehaving agent; self-play against past snapshots of the
-     * learner will use it too.
+     * Construct the opponent for a new episode.
+     *
+     * @param kind - Opponent profile.
+     * @param seed - Random seed for this episode's opponent.
+     * @returns Fresh agent to play the other seat.
      */
     opponentFactory?: (kind: OpponentKind, seed: number) => PlayerAgent;
     /** Seed of the episode stream used when reset() is given no seed. */
@@ -140,6 +137,12 @@ export class EpisodeFinishedError extends Error {
 }
 
 export class IllegalActionError extends Error {
+    /**
+     * Describe an action outside the current legal set.
+     *
+     * @param action - Requested action ID.
+     * @param legalCount - Number of actions available.
+     */
     constructor(public readonly action: number, public readonly legalCount: number) {
         super(`action ${action} is not legal here (${legalCount} legal actions)`);
         this.name = 'IllegalActionError';
@@ -151,20 +154,31 @@ export class IllegalActionError extends Error {
 // =============================================================
 
 /**
- * A FRESH instance per episode. MinimaxAgent keeps per-game memory (rings the
- * opponent knocked off, expected rings); it resets itself when it sees a new
- * colour|pattern or a shorter move history, but a new instance makes that
- * isolation certain instead of inferred.
+ * Create a fresh opponent with seeded random play or fixed search work.
+ *
+ * @param kind - Requested training profile.
+ * @param seed - Random stream seed for sampling agents.
+ * @returns Random player, one-ply Easy or 240-node Medium for headless duels.
  */
 function makeOpponent(kind: OpponentKind, seed: number): PlayerAgent {
     switch (kind) {
         case 'random': return new RandomAgent({ rng: mulberry32(seed) });
         case 'weighted': return new WeightedRandomAgent({ rng: mulberry32(seed) });
-        case 'easy':
-        case 'medium': return createBuiltinAgent(kind, 2, seed);
+        case 'easy': return new MinimaxAgent({
+            id: 'ai-easy', label: 'Easy (fixed depth)', maxDepth: 1,
+            extensions: 0, openingReply: false, baseSetups: false,
+        });
+        case 'medium': return new MinimaxAgent({ id: 'ai-medium', label: 'Medium (240 nodes)', maxNodes: 240 });
     }
 }
 
+/**
+ * Sample a training opponent by relative weight.
+ *
+ * @param pool - Nonempty pool with omitted weights treated as one.
+ * @param rng - Random fraction generator.
+ * @returns Kind of the selected opponent.
+ */
 function pickOpponent(pool: Array<{ kind: OpponentKind; weight?: number }>, rng: Rng): OpponentKind {
     const total = pool.reduce((s, p) => s + (p.weight ?? 1), 0);
     let r = rng() * total;
@@ -200,6 +214,13 @@ export class FinityEnv {
     private done = true;
     private anomaly: string | null = null;
 
+    /**
+     * Configure a two-player learner and validate the outcome reward and opponent kinds.
+     *
+     * @param config - Optional seed, opponents, reward settings and limits. The default cap is 300
+     *   plies.
+     * @throws For out-of-range draw rewards or unrecognized opponent kinds.
+     */
     constructor(config: EnvConfig = {}) {
         if (config.drawReward !== undefined && !(Number.isFinite(config.drawReward) && config.drawReward >= -1 && config.drawReward <= 1)) {
             throw new Error(`drawReward must be a number from -1 to 1, got ${config.drawReward}`);
@@ -212,18 +233,50 @@ export class FinityEnv {
         }
     }
 
+    /**
+     * Read the flat observation width.
+     *
+     * @returns Number of features per observation.
+     */
     get obsDim(): number { return this.layout.obsDim; }
+
+    /**
+     * Read the size of the full action space.
+     *
+     * @returns Number of possible action IDs before masking.
+     */
     get actionCount(): number { return this.layout.actionCount; }
-    /** The learner's colour this episode. */
+
+    /**
+     * Identify the current learner.
+     *
+     * @returns Seat color assigned by reset.
+     */
     get seat(): PlayerColor { return this.me; }
-    /** Read-only view of the current position (tests, adapters; do not mutate). */
+
+    /**
+     * Inspect the current engine board.
+     *
+     * @returns Read-only view of the episode state, shared with the environment.
+     */
     get currentState(): Readonly<FinityGameState> { return this.state; }
 
-    /** Action index of an engine move at the current decision point (for adapting agents that return moves). */
+    /**
+     * Encode an engine move at the learner's current decision.
+     *
+     * @param move - Move expressed in engine coordinates.
+     * @returns Flat action ID for this position.
+     */
     actionIndexOf(move: MoveAction): number {
         return encodeMove(this.layout, this.state, this.me, move);
     }
 
+    /**
+     * Start a seeded duel, dispose the prior opponent and play any opening reply.
+     *
+     * @param opts - Optional overrides for seed, pattern, learner seat and opponent.
+     * @returns Promise of the first observation, legal IDs and episode metadata
+     */
     async reset(opts: ResetOptions = {}): Promise<Omit<Transition, 'reward' | 'terminated' | 'truncated'>> {
         this.agent?.dispose?.();
         this.abort.abort({ kind: 'new-game' });
@@ -257,6 +310,13 @@ export class FinityEnv {
         };
     }
 
+    /**
+     * Play one learner action followed by the opponent's turn when due.
+     *
+     * @param action - Action ID from the most recent legal list.
+     * @returns Promise of the next observation, legal IDs, reward, end flags and metadata.
+     * @throws Rejects finished episodes, illegal action IDs and opponent failures.
+     */
     async step(action: number): Promise<Transition> {
         if (this.done) throw new EpisodeFinishedError();
         const move = this.legal.byIndex.get(action);
@@ -286,6 +346,11 @@ export class FinityEnv {
         };
     }
 
+    /**
+     * Dispose the opponent, abort outstanding work and mark the episode done.
+     *
+     * @returns No value.
+     */
     close(): void {
         this.agent?.dispose?.();
         this.abort.abort({ kind: 'disposed' });
@@ -293,18 +358,32 @@ export class FinityEnv {
         this.done = true;
     }
 
-    // ---- internals ------------------------------------------------------
+    // -------------------------- internals --------------------------------
 
+    /**
+     * Resolve the current turn index.
+     *
+     * @returns Player due to move during active play.
+     */
     private current(): PlayerColor {
         return this.state.config.playerColors[this.state.turnIndex];
     }
 
-    /** True once the position has reached the move cap while still in play. */
+    /**
+     * Check whether a still-active game reached its move cap.
+     *
+     * @returns True when the episode should truncate.
+     */
     private cut(): boolean {
         return this.state.playStatus === 'playing' && this.state.moveHistory.length >= this.maxMoves;
     }
 
-    /** Let the opponent move until it is the learner's turn, or the game stops. */
+    /**
+     * Run opponent turns until the learner acts, play ends or a limit intervenes.
+     *
+     * @returns Promise of elapsed opponent decision time in milliseconds.
+     * @throws Rejects when the opponent returns an action outside its legal mask.
+     */
     private async playOpponent(): Promise<number> {
         let ms = 0;
         while (this.state.playStatus === 'playing' && !this.cut() && this.current() === this.opp) {
@@ -331,7 +410,12 @@ export class FinityEnv {
         return ms;
     }
 
-    /** Compute the learner's legal actions if there is a decision to make. */
+    /**
+     * Refresh legal IDs and detect positions with no available action.
+     *
+     * @returns No value.
+     * @throws If the learner is not the next player at a live decision.
+     */
     private prepareDecision(): void {
         this.legal = { indices: [], byIndex: new Map() };
         if (this.anomaly || this.state.playStatus !== 'playing' || this.cut()) return;
@@ -341,19 +425,38 @@ export class FinityEnv {
         this.done = this.anomaly !== null;
     }
 
+    /**
+     * Translate the final board to a learner result, treating an anomaly as a draw and a winnerless
+     * repetition as a loss.
+     *
+     * @returns Win, loss or draw, or null while play remains open.
+     */
     private outcome(): Outcome | null {
         if (this.anomaly) return 'draw';
         const s = this.state;
         if (s.playStatus !== 'over') return null;
         if (s.winners.length > 0) return s.winners[0] === this.me ? 'win' : 'loss';
-        // Repetition voids the game for BOTH players; ai-common scores it as a loss for the mover.
+        // The training reward assigns a loss to a winnerless repetition.
+        // See paired evaluation for scoring.
         return s.endReason === 'repetition' ? 'loss' : 'draw';
     }
 
+    /**
+     * Encode the current state from the learner's seat.
+     *
+     * @returns Float32 feature vector scaled for this episode's move cap.
+     */
     private observe(): Float32Array {
         return encodeObservation(this.state, this.me, this.layout, { maxMoves: this.maxMoves });
     }
 
+    /**
+     * Summarize the current episode and most recent transition.
+     *
+     * @param opponentMs - Opponent decision time in milliseconds.
+     * @param shaping - Additional reward from the shaping hook, default zero.
+     * @returns Step metadata including seat, seed, opponent, timing and outcome.
+     */
     private info(opponentMs: number, shaping=0): StepInfo {
         const s = this.state;
         return {

@@ -1,3 +1,8 @@
+/**
+ * @file Inspect a live or historical position in a separate worker and compare Medium and Hard
+ * recommendations.
+ */
+
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DEFAULT_SEARCH_MS, type Inspection } from '@finity/agents';
 import type { FinityGameState, MoveAction, PlayerColor } from '@finity/engine';
@@ -5,10 +10,22 @@ import { createSearchWorker } from '../agents/workerSearchAgent';
 import { positionAt, type ViewIndex } from '../historyNav';
 import type { GameOrchestrator } from '../orchestrator';
 import type { WorkerRequest, WorkerResponse } from '../workers/searchProtocol';
-// @ts-ignore - CSS side-effect imports are handled by the Vite build.
 import '../styles/AgentsView.css';
 
+/**
+ * Capitalize the seat color for display.
+ *
+ * @param c - Engine player color.
+ * @returns Player label with an uppercase first letter.
+ */
 const label = (c: PlayerColor) => c.charAt(0).toUpperCase() + c.slice(1);
+
+/**
+ * Summarize an inspected action including its direction or location.
+ *
+ * @param m - Move from the legal list.
+ * @returns Readable description for an action row.
+ */
 function describe(m: MoveAction) {
     const piece = m.pieceToAdd ?? m.pieceToRemove!;
     if (piece.type === 'ring') {
@@ -36,6 +53,12 @@ const ideas = {
     lock: 'Pair the arrows to protect the connection between the two stations.',
 };
 
+/**
+ * Show a single search decision with its alternatives and supporting evidence.
+ *
+ * @param props - Display name and one result from the comparison.
+ * @returns Recommendation panel.
+ */
 function Decision({ name, result }: {
     name: string; result: NonNullable<Inspection['comparison']>['hard'];
 }) {
@@ -83,6 +106,12 @@ function Decision({ name, result }: {
     </section>;
 }
 
+/**
+ * Request graph predictions and let the viewer compare searches on the same board.
+ *
+ * @param props - State to analyze without changing live play.
+ * @returns Loading, error, completion or analysis content.
+ */
 function Inspector({ state }: { state: FinityGameState }) {
     const [report, setReport] = useState<Inspection>();
     const [error, setError] = useState('');
@@ -107,12 +136,25 @@ function Inspector({ state }: { state: FinityGameState }) {
             return;
         }
         worker.current = instance;
+
+        /**
+         * Accept inspection reports and errors only from the current worker.
+         *
+         * @param event - Event containing the worker's response data.
+         * @returns No value.
+         */
         instance.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
             if (worker.current !== instance) return;
             if (data.kind === 'error') setError(data.message);
             if (data.kind === 'inspection') setReport(data.report);
             setBusy(false);
         };
+
+        /**
+         * Stop the busy indicator and show a retry message for the active worker.
+         *
+         * @returns No value.
+         */
         instance.onerror = () => {
             if (worker.current !== instance) return;
             setError('The analysis worker stopped. Reopen Agents to try again.');
@@ -125,6 +167,11 @@ function Inspector({ state }: { state: FinityGameState }) {
         };
     }, [over, state]);
 
+    /**
+     * Request both searches once the initial report is available.
+     *
+     * @returns No value.
+     */
     function compare() {
         if (!worker.current || busy || !report) return;
         setBusy(true);
@@ -188,11 +235,29 @@ function Inspector({ state }: { state: FinityGameState }) {
     </>;
 }
 
+/**
+ * Subscribe to game changes and inspect the requested position.
+ *
+ * @param props - Game orchestrator and selected move count, null for live play.
+ * @returns Analysis page with a live or history indicator.
+ */
 export default function AgentsView({ orchestrator, viewIndex }: {
     orchestrator: GameOrchestrator; viewIndex: ViewIndex;
 }) {
+    /**
+     * Register a state listener for React's external store.
+     *
+     * @param notify - Callback to notify after a game state change.
+     * @returns Unsubscribe function.
+     */
     const subscribe = useCallback((notify: () => void) => orchestrator.on('state', notify), [orchestrator]);
     const live = useSyncExternalStore(subscribe, () => orchestrator.getState());
+
+    /**
+     * Resolve the position shown in the inspector.
+     *
+     * @returns Live state or the replayed history prefix.
+     */
     const state = useMemo(() => viewIndex === null ? live :
         positionAt(orchestrator.getInitialState(), live.moveHistory, viewIndex), [live, viewIndex, orchestrator]);
     return <article className="agents-inspector">

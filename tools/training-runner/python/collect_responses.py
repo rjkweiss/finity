@@ -1,8 +1,7 @@
 """
-Build one four-player input file for export.ts and fit_responses.py.
-
-Run from the repository root. The output is sorted by legal move history.
-By default mislabeled partitions are errors. Use --pool for a mixed archive.
+Collect and deduplicate four-player response histories within one
+declared pattern
+partition.
 """
 
 import argparse
@@ -13,6 +12,19 @@ from pathlib import Path
 
 
 def collect(part, files, pool):
+    """
+    Reserve the requested families and merge identical histories,
+    preferring the standard control.
+    Args:
+        part: Named partition in split.json.
+        files: Plain or gzip JSONL match files.
+        pool: Skip records outside the selected pool when true.
+    Returns:
+        Sorted episode dictionaries and filtering counts.
+    Raises:
+        ValueError: Outcomes conflict, records are ineligible or
+        no input survives.
+    """
     split_path = Path("tools/training-runner/split.json")
     families = json.loads(split_path.read_text())[part]
     allowed = set(families[:56] if part == "train" else families)
@@ -82,6 +94,13 @@ def collect(part, files, pool):
 
 
 def main():
+    """
+    Read the requested partition and write the deduplicated
+    episodes to a new JSONL
+    file.
+    Returns:
+        None.
+    """
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("split", choices=("train", "dev"))
     cli.add_argument("target", type=Path)

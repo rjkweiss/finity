@@ -1,14 +1,9 @@
 """
-Finity RL - make the small weights file the TypeScript tests use.
+Regenerate the small two-player policy fixture used for TypeScript and NumPy
+inference comparisons.
 
-    python tools/rl/python/make_learned_fixture.py
-
-Writes packages/agents/tests/fixtures/learned-tiny.json: a random
-431-16-16-448 network packed by the SAME code that exports real policies
-(export_policy.pack_mlp), plus numpy's answers on three inputs. The TypeScript
-tests check that their forward pass reproduces those answers, so the two
-languages are tested against one file format. Run from the repo root; safe to
-rerun (the file is self-consistent whatever numpy version makes it).
+Run from the repository root. This rewrites
+packages/agents/tests/fixtures/learned-tiny.json.
 """
 import json
 from pathlib import Path
@@ -20,6 +15,12 @@ OUT = Path("packages/agents/tests/fixtures/learned-tiny.json")
 
 
 def main() -> None:
+    """
+    Write seeded weights and three reference outputs to the agent test fixture
+    from the repository root.
+    Returns:
+        None.
+    """
     rng = np.random.default_rng(7)
     dims = [431, 16, 16, 448]
     layers = [

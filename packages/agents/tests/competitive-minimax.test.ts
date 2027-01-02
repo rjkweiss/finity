@@ -8,14 +8,15 @@ import {
     type ArrowColor,
     type FinityGameState,
 } from '@finity/engine';
+import { checkForcedFinish as checkCompetitiveFinish } from '../src/competitive/proof';
+import { minimax as competitiveMinimax } from '../src/competitive/minimax';
+import { CompetitiveMinimaxAgent } from '../src/competitive/agent';
+import { explainPosition as explainCompetitivePosition } from '../src/competitive/evaluate';
 import {
-    checkCompetitiveFinish,
-    competitiveMinimax,
-    CompetitiveMinimaxAgent,
     createBuiltinAgent,
-    explainCompetitivePosition,
     MCTSAgent,
     MinimaxAgent,
+    HardAgent,
     MoveAbortedError,
 } from '@finity/agents';
 import { advantage, evaluatePosition } from '../src/competitive/evaluate';
@@ -62,14 +63,17 @@ function context() {
 }
 
 describe('Competitive minimax integration', () => {
-    it('leaves Easy, Medium, Hard fallback and multiplayer modes in place', () => {
-        expect(createBuiltinAgent('competitive', 2)).toBeInstanceOf(CompetitiveMinimaxAgent);
-        for (const level of ['easy', 'medium', 'hard'] as const) {
+    it('keeps the experimental agent separate from the current built-ins', () => {
+        for (const level of ['easy', 'medium'] as const) {
             expect(createBuiltinAgent(level, 2)).toBeInstanceOf(MinimaxAgent);
             expect(createBuiltinAgent(level, 3)).toBeInstanceOf(MCTSAgent);
             expect(createBuiltinAgent(level, 4)).toBeInstanceOf(MCTSAgent);
         }
-        for (const n of [3, 4]) expect(() => createBuiltinAgent('competitive', n)).toThrow(/two players/);
+        for (const n of [2, 3, 4]) {
+            expect(createBuiltinAgent('hard', n)).toBeInstanceOf(HardAgent);
+            // @ts-expect-error The historical identifier is also rejected at runtime.
+            expect(() => createBuiltinAgent('competitive', n)).toThrow(/Unknown difficulty/);
+        }
     });
     it('returns a legal action for the caller with no mutation', async () => {
         const state = start(),
@@ -107,7 +111,7 @@ describe('Competitive minimax integration', () => {
             move: { type: 'place', station: 'SW', pieceToAdd: { color: 'yellow', type: 'ring', size: 's' } },
         });
         expect(applyMove(s, b.move).winners[0]).toBe('yellow');
-        expect(await createBuiltinAgent('competitive', 2).move('yellow', s, context())).toEqual(b.move);
+        expect(await new CompetitiveMinimaxAgent().move('yellow', s, context())).toEqual(b.move);
     });
     it('proves the slot 29 setup and replays the sample line by legal index', () => {
         let s = replay(attack);

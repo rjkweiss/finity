@@ -1,5 +1,12 @@
-// packages/agents/src/index.ts
+/**
+ * @file Export the shared player contract, built-in agents, policy utilities and position inspection
+ * API.
+ */
 export * from './interface';
+
+// The Python bridge uses these same legal action IDs and observations.
+export * from './rl-encoding';
+
 export { ScriptedAgent, type ScriptedAgentOptions } from './scripted-agent';
 export { LocalHumanAgent } from './human-local';
 export { RandomAgent, WeightedRandomAgent, type RandomAgentOptions } from './ai-random';

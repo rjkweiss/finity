@@ -1,0 +1,2 @@
+# Model files retain the exact bytes produced by the training code.
+packages/agents/src/graph/checkpoint.json

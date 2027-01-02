@@ -1,6 +1,6 @@
 """
-Return-weighted policy improvement on complete legal lists with a frozen
-station network.
+Fit the action head on complete legal lists while
+keeping graph embeddings fixed.
 """
 
 import argparse
@@ -17,11 +17,30 @@ from network import StationNet
 
 
 def digest(path):
+    """
+    Fingerprint a policy training input.
+    Args:
+        path: Artifact to read.
+    Returns:
+        Hexadecimal SHA-256 digest.
+    """
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def load(prefix, args):
+    """
+    Filter response examples and weight target actions using their
+    outcomes and the control result.
+    Args:
+        prefix: Shared path prefix of response export files.
+        args: Arm, family, gain and round settings.
+    Returns:
+        Feature rows, labeled samples and export metadata.
+    Raises:
+        ValueError: No selected labels exist or the control result
+        is ambiguous.
+    """
     meta = json.loads(Path(prefix + ".json").read_text())
     assert (
         meta["width"] == 80
@@ -110,6 +129,18 @@ def load(prefix, args):
 
 
 def pack(x, samples, net):
+    """
+    Pad candidate lists and verify logits against the parent policy.
+    Args:
+        x: Contiguous candidate feature rows.
+        samples: Example offsets, target indices and training weights.
+        net: Parent network used for the consistency check.
+    Returns:
+        Features, legal mask, action labels, equivalent-group masks
+        and weights.
+    Raises:
+        AssertionError: Parent scores disagree with the supplied features.
+    """
     n, maxn = len(samples), max(t["size"] for t in samples)
     features = torch.zeros(n, maxn, x.shape[1])
     legal = torch.zeros(n, maxn, dtype=torch.bool)
@@ -130,12 +161,34 @@ def pack(x, samples, net):
 
 
 def logits(net, features, legal):
+    """
+    Apply the fitted action layers and suppress padding.
+    Args:
+        net: Station network containing the action head.
+        features: Padded candidate features.
+        legal: Boolean mask of real candidates.
+    Returns:
+        Masked score matrix indexed by sample and action.
+    """
     logits = net.policy(F.relu(net.action(features))).squeeze(-1)
     return logits.masked_fill(~legal, -1e6)
 
 
 @torch.no_grad()
 def evaluate(net, x, legal, actions, same, samples):
+    """
+    Measure exact and group-level agreement across training
+    and held-out subsets.
+    Args:
+        net: Policy network being assessed.
+        x: Padded candidate features.
+        legal: Valid candidate mask.
+        actions: Reference action indices.
+        same: Mask of actions in each reference group.
+        samples: Labels and split annotations.
+    Returns:
+        Per-subset accuracy, loss, rank and margin summaries.
+    """
     z = torch.cat(
         [
             logits(net, x[i: i + 96], legal[i: i + 96])
@@ -152,10 +205,24 @@ def evaluate(net, x, legal, actions, same, samples):
     ahead = first - z.masked_fill(same, -1e6).amax(1)
 
     def collect(js):
+        """
+        Aggregate evaluation statistics over selected rows.
+        Args:
+            js: Example indices in this subset.
+        Returns:
+            Metric dictionary or None for an empty subset.
+        """
         if not js:
             return None
 
         def mean(v):
+            """
+            Compute the current subset's mean.
+            Args:
+                v: Tensor containing one measurement per example.
+            Returns:
+                Scalar average over the selected examples.
+            """
             return float(v[js].float().mean())
 
         return {
@@ -183,6 +250,11 @@ def evaluate(net, x, legal, actions, same, samples):
 
 
 def main():
+    """
+    Fit and export an opening policy head tied to its exact parent checkpoint.
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data")
     parser.add_argument("--arms", required=True)

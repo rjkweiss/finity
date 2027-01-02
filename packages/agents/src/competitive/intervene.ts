@@ -1,15 +1,20 @@
 /**
- * Narrow multiplayer defense. A warning alone never vetoes a move.
- * The suggested line must give the same later opponent a finish after
- * every legal intervening action. A repetition or draw defeats this test.
+ * @file Check whether an intervening player can prevent a later opponent's finish before overriding
+ * a multiplayer recommendation.
  */
 import {
-    applyMove, currentPlayer, legalMoves, possibleMoves, type FinityGameState, type MoveAction, type PlayerColor,
+    applyMove, currentPlayer, legalMoves, possibleMoves, type MoveAction, type PlayerColor,
 } from '@finity/engine';
 import { evaluatePosition, type Evaluation } from './evaluate';
 import { candidateWin, canFinish, findWin, order, winsNext } from './policy';
 
-/** The second opponent who will actually play. Skip retired seats. */
+/**
+ * Screen the first continuing seat after the current actor for a possible finish.
+ *
+ * @param e - Evaluation after the proposed root move.
+ * @param hero - Root player's color.
+ * @returns Potentially winning opponent, or undefined when no candidate is detected.
+ */
 export function dangerAfter(e: Evaluation, hero: PlayerColor): PlayerColor | undefined {
     const { state: s } = e.position;
     if (s.playStatus !== 'playing' || s.winners.includes(hero)) return;
@@ -25,9 +30,12 @@ export function dangerAfter(e: Evaluation, hero: PlayerColor): PlayerColor | und
 }
 
 /**
- * Check the original choice. One verified winning move per reply is
- * enough. Missing a finish in the quick filter merely keeps the tree's
- * recommendation. A void, draw, or different finisher also keeps it.
+ * Check whether every legal reply allows the specified player to finish next.
+ *
+ * @param e - Evaluation of the position facing the intervening seat.
+ * @param later - Threatening player following the intervening seat.
+ * @param check - Budget check that can interrupt the search.
+ * @returns Counts of replies and direct awards, or undefined without proof.
  */
 export function allRepliesLose(e: Evaluation, later: PlayerColor, check: () => void) {
     const { state: s } = e.position;
@@ -49,9 +57,12 @@ export function allRepliesLose(e: Evaluation, later: PlayerColor, check: () => v
 }
 
 /**
- * For a replacement, require a witness. The intervening seat cannot
- * finish immediately. It must be able to leave a draw or a board with
- * no winning move for the following seat. Verify that absence directly.
+* Seek a non-void reply denying the next seat a finish and rule out immediate wins by the intervening
+ * player.
+ *
+ * @param e - Evaluation after the replacement action.
+ * @param check - Budget check that can interrupt the search.
+ * @returns A defensive reply if verified, otherwise undefined.
  */
 export function defenseWitness(e: Evaluation, check: () => void): MoveAction | undefined {
     const { state: s } = e.position;

@@ -1,9 +1,6 @@
 """
-Finity RL - collecting one rollout (numpy; network is passed in as 2 functions)
-
-Separate from train_ppo.py so the bookkeeping that is easiest to get wrong, the
-move-cap bootstrap and the episode accounting, can be tested against the real
-environment without PyTorch.
+Collect masked learner decisions and bootstrap move-cap truncations before
+storing a PPO rollout.
 """
 from __future__ import annotations
 
@@ -29,8 +26,19 @@ def collect_rollout(
     gamma: float
 ):
     """
-    Fill `buf` with buf.n_steps decisions from every environment;
-    returns the (obs, masks) to continue from.
+    Fill a rollout and log unadjusted environment rewards separately from
+    bootstrapped training rewards.
+    Args:
+        env: Vector environment with automatic episode reset.
+        buf: Rollout buffer to fill in place.
+        episodes: Episode statistics to update.
+        act_fn: Policy returning actions, log probabilities and values.
+        value_fn: Critic returning one estimate per observation.
+        obs: Initial batch of NumPy observations.
+        masks: Initial legal action masks.
+        gamma: Discount for bootstrapping truncated games.
+    Returns:
+        Observations and masks from which to continue collecting.
     """
     for t in range(buf.n_steps):
         actions, logps, values = act_fn(obs, masks)

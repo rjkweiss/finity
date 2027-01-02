@@ -1,11 +1,7 @@
-//  Play screen wiring. Restores the ORIGINAL intended layout that App.css
-// styles: #game_container is a flex row with #players_1_3 (left column) | #finity
-// (board) | #players_2_4 (right column). Play/pause/step/reset live in the Header
-// (wired at App level), so this view no longer renders its own controls bar.
-//
-// Clickability: FinityCanvas reports a pixel (x,y). We snap it to the nearest
-// currently-SELECTABLE target (via boardHitTest) and feed that to the input handler.
-// The board highlights those selectable targets so the player can aim.
+/**
+ * @file Connect the live game, historical board, human targeting controls and per-seat player
+ * panels.
+ */
 
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import type { ArrowColor, GameConfig, PlayerColor, MoveAction } from '@finity/engine';
@@ -36,8 +32,22 @@ export interface PlayViewProps {
   pathPattern?: ArrowColor[];
   viewIndex?: ViewIndex;
   agentSelections?: Partial<Record<PlayerColor, string>>;
+
+  /**
+   * Notify the table owner that a seat's controller changed.
+   *
+   * @param color - Seat to reassign.
+   * @param sel - New agent menu value.
+   * @returns No value.
+   */
   onAgentChange?: (color: PlayerColor, sel: string) => void;
-  /** Show an earlier position (null = live). App owns the view so the Header can drive it. */
+
+  /**
+   * Request a change to the displayed history position.
+   *
+   * @param view - Move count to show, or null for live play.
+   * @returns No value.
+   */
   onViewIndexChange?: (view: ViewIndex) => void;
 }
 
@@ -68,7 +78,20 @@ const MOVE_TYPE_LABEL: Record<string, string> = {
 
 const MSG_DISMISS_MS = 2600;
 
+/**
+ * Display the board and route input to the current human player.
+ *
+ * @param props - Orchestrator or construction settings, seat selections, view index and callbacks.
+ * @returns Game controls, board, player panels and turn log.
+ */
 export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex, agentSelections, onAgentChange, onViewIndexChange }: PlayViewProps) {
+
+  /**
+   * Resolve the live game controller.
+   *
+   * @returns Provided orchestrator or one built from the configuration and agents.
+   * @throws If neither an orchestrator nor both construction inputs are present.
+   */
   const orch = useMemo(() => {
     if (orchestrator) return orchestrator;
     if (!config || !agents) throw new Error('PlayView needs either an orchestrator or config+agents');
@@ -77,7 +100,11 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
 
   const { state, currentColor, isOver, result, isAwaitingHumanInput, input } = useOrchestrator(orch);
 
-  // An earlier position, when stepping back through history
+  /**
+   * Rebuild the selected historical position.
+   *
+   * @returns Replayed state or null while following the live game.
+   */
   const viewed = useMemo(
     () => (viewIndex == null ? null : positionAt(orch.getInitialState(), state.moveHistory, viewIndex)),
     [orch, viewIndex, state.moveHistory],
@@ -90,6 +117,12 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
   // when viewing history, the move that led to that earlier position.
   const shown = viewed ?? state;
   const lastMove = shown.moveHistory[shown.moveHistory.length - 1]?.move;
+
+  /**
+   * Combine the displayed position's last move with any hovered log entry.
+   *
+   * @returns Marks for the renderer.
+   */
   const moveMarks = useMemo(() => boardMarks(lastMove, hoveredMove), [lastMove, hoveredMove]);
 
   const [delay, setDelay] = useState(() => orch.getTurnDelay());
@@ -101,19 +134,29 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
   const viewIndexRef = useRef(viewIndex);
   viewIndexRef.current = viewIndex;
 
-  // Same geometry the renderer uses, so pixel clicks line up with drawn pieces.
+  /**
+   * Calculate shared drawing and input geometry for the active table.
+   *
+   * @returns Station and slot coordinates for this board size.
+   */
   const layout = useMemo(() => computeLayout(state.config.boardSize), [state.config.boardSize]);
 
   // Games start PAUSED - nothing moves until the Header's "Play" button is pressed
   useEffect(() => () => orch.pause(), [orch]);
 
-  // Use re-apply the seat's filter after the input handler's per-turn refresh
-  // otherwise the dropdown would SAY "Place Ring" while the filter had been reset
+  // Refresh resets the filter. Keep the player's dropdown and clickable targets in sync.
   const [moveTypeBySeat, setMoveTypeBySeat] = useState<Partial<Record<PlayerColor, string>>>({});
 
   // Transient feedback for invalid clicks ("no legal move there", "press play ..")
   const [inputMsg, setInputMsg] = useState<string | null>(null);
   const msgTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /**
+   * Show temporary input feedback and restart its dismissal timer.
+   *
+   * @param msg - Instruction or rejection message.
+   * @returns No value.
+   */
   const flash = useCallback((msg: string) => {
     setInputMsg(msg);
     if (msgTimer.current) clearTimeout(msgTimer.current);
@@ -124,14 +167,19 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
     if (msgTimer.current) clearTimeout(msgTimer.current);
   }, []);
 
+  /**
+   * Restore the selected action category and arrow color when a seat becomes active.
+   *
+   * @param color - Seat whose saved menu choice to use.
+   * @returns No value.
+   */
   const applyFilterForSeat = useCallback((color: PlayerColor) => {
     const mt = moveTypeBySeat[color] ?? 'select';
     const f = MOVE_TYPE_TO_FILTER[mt] ?? { cat: null };
     input.setCategoryFilter(f.cat, { arrowColor: f.arrowColor ?? null });
   }, [input, moveTypeBySeat]);
 
-  // The hook's effect call input.refresh() which resets the filter whenever a human turn starts or the state
-  // changes mid-turn
+  // Restore the selected action after a human turn starts or the board changes.
   useEffect(() => {
     if (isAwaitingHumanInput) applyFilterForSeat(currentColor);
   }, [isAwaitingHumanInput, currentColor, state, applyFilterForSeat]);
@@ -151,13 +199,25 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
 
   // use escape key to cancel
   useEffect(() => {
+
+    /**
+     * Cancel the current selection when Escape is pressed.
+     *
+     * @param e - Window keyboard event.
+     * @returns No value.
+     */
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') input.cancelSelection(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [input]);
 
-  // Stable click handler: reads the LATEST state/agent through the (stable) orchestrator,
-  // because FinityCanvas binds its mouse handler once in setup().
+  /**
+   * Check live input availability and confirm an aim or select a nearby legal target.
+   *
+   * @param x - Horizontal position in board pixels.
+   * @param y - Vertical position in board pixels.
+   * @returns No value.
+   */
   const handleCanvasClick = useCallback(
     (x: number, y: number) => {
       if (viewIndexRef.current != null) {
@@ -199,7 +259,13 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
     [orch, input, layout, moveTypeBySeat, flash],
   );
 
-  // while carrying a blocker or aiming an arrow, the ghost follows the pointer
+  /**
+   * Update the carried blocker or point a pending arrow toward the nearer endpoint.
+   *
+   * @param x - Horizontal position in board pixels.
+   * @param y - Vertical position in board pixels.
+   * @returns No value.
+   */
   const handleCanvasMouseMove = useCallback((x: number, y: number) => {
     if (viewIndexRef.current != null) return;
     const ph = input.getPhase();
@@ -219,6 +285,13 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
     }
   }, [input, layout]);
 
+  /**
+   * Apply a seat's category filter or send its concession to the controller.
+   *
+   * @param color - Seat whose control changed.
+   * @param moveType - Menu value including the concede action.
+   * @returns No value.
+   */
   const handleMoveSelect = (color: PlayerColor, moveType: string) => {
     if (moveType === 'concede') {
       orch.concede(color);
@@ -234,6 +307,12 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
   const left = colors.filter((_, i) => i % 2 === 0);   // players 1 & 3
   const right = colors.filter((_, i) => i % 2 === 1);  // players 2 & 4
 
+  /**
+   * Build one player panel with its saved selections and current turn status.
+   *
+   * @param color - Occupied seat color.
+   * @returns Keyed player panel.
+   */
   const panel = (color: PlayerColor) => (
     <PlayerPanel
       key={color}
@@ -335,7 +414,12 @@ export function PlayView({ orchestrator, config, agents, pathPattern, viewIndex,
   );
 }
 
-// Helper for the common case: two local humans on one device.
+/**
+ * Assign two human players to a shared device.
+ *
+ * @param playerColors - Pair of colors in seat order.
+ * @returns Agent map keyed by the supplied colors.
+ */
 export function twoLocalHumans(playerColors: [PlayerColor, PlayerColor]): AgentMap {
   const map: AgentMap = {};
   const [a, b] = playerColors;

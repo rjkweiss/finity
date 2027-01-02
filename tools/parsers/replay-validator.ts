@@ -1,11 +1,6 @@
 /**
- * Finity — Replay Validator (engine lock-down harness)
- *
- * Replays a parsed BGA game through the engine using its scraped cone pattern
- * and asserts that every logged orphan event and the final winner are
- * reproduced. This is the strongest engine check available: it validates
- * `clearOrphans` and `checkVictory` against real games, move for move.
- *
+ * @file Compare engine replay with logged orphan removals and the declared winner of a historical
+ * duel.
  */
 
 import type { ArrowColor, MoveAction, PlayerColor } from '@finity/engine';
@@ -22,7 +17,13 @@ export interface ValidationReport {
 }
 
 /**
- * Replay one game with a known pattern and validate against its own annotations.
+ * Replay the supplied actions and check recorded ring losses and winner membership.
+ *
+ * @param game - Parsed duel with annotations.
+ * @param pattern - Ordered indicators for the game.
+ * @param playerColors - Seat pair, default cyan followed by yellow.
+ * @param resolved - Optional actions already disambiguated by strict replay.
+ * @returns Validation flag, discrepancies, winner status and winning ring count.
  */
 export function validateReplay(
     game: ParsedGame,
@@ -81,7 +82,12 @@ export function validateReplay(
 }
 
 /**
- * Convenience: validate a game given its raw log text and the parsed pattern map.
+ * Look up the pattern for one raw game and check its annotations.
+ *
+ * @param gameId - Game identifier in the pattern dump.
+ * @param logText - Contents of the corresponding log.
+ * @param patternsText - Full pattern dump.
+ * @returns Validation result or a missing-pattern failure.
  */
 export function validateGameById(
     gameId: string,

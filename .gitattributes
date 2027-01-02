@@ -1,0 +1,2 @@
+# The training and parity tools verify the exact bytes exported by StationNet.
+packages/agents/src/graph/checkpoint.json text eol=lf

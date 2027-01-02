@@ -1,14 +1,6 @@
 /**
- * Finity — the learned agent (the "Hard" slot).
- *
- * Plays with the network trained in tools/rl/python. Each move it encodes the position exactly as in training
- * (rl-encoding.ts), runs the network (learned-policy.ts), and takes the legal action with the highest logit.
- * The legal-move mask comes from legalMoves, so it cannot play an illegal move whatever the network says.
- *
- * It keeps no memory between moves, needs no Web Worker (a move takes well under a millisecond) and has no
- * search. The weights load lazily: build the agent at once, and the first move waits for the file.
- *
- * 2-player games only: the observation layout is the 2-player one.
+ * @file Run the older two-player feed-forward policy with a legal action mask, greedy selection or
+ * temperature sampling.
  */
 
 import type { FinityGameState, MoveAction, PlayerColor } from '@finity/engine';
@@ -24,6 +16,11 @@ export interface LearnedAgentOptions {
     policy: LearnedPolicy | Promise<LearnedPolicy>;
     /** 0 (default) always plays the best move; above 0 samples, so games vary. */
     temperature?: number;
+    /**
+     * Provide randomness for nonzero-temperature sampling.
+     *
+     * @returns One draw in [0, 1).
+     */
     rng?: () => number;
 }
 
@@ -36,8 +33,18 @@ export class LearnedAgent implements PlayerAgent {
 
     private readonly policy: Promise<LearnedPolicy>;
     private readonly temperature: number;
+    /**
+     * Draw a random fraction for the policy sampler.
+     *
+     * @returns One draw in [0, 1).
+     */
     private readonly rng: () => number;
 
+    /**
+     * Store a loaded or pending policy and configure how its logits are used.
+     *
+     * @param opts - Policy, display metadata, random source and temperature. Zero selects greedily.
+     */
     constructor(opts: LearnedAgentOptions) {
         this.id = opts.id ?? 'ai-learned';
         this.label = opts.label ?? 'Hard (learned)';
@@ -47,7 +54,13 @@ export class LearnedAgent implements PlayerAgent {
         this.rng = opts.rng ?? Math.random;
     }
 
-    /** Fetch and parse a weights file. A failure shows up as a rejected move(), with the URL in the message. */
+    /**
+     * Begin loading policy weights and defer any load failure to the move request.
+     *
+     * @param url - Location of the exported weights.
+     * @param opts - Optional fetch implementation and agent settings.
+     * @returns An agent whose policy promise resolves after JSON decoding.
+     */
     static fromUrl(url: string, opts: Omit<LearnedAgentOptions, 'policy'> & { fetchFn?: typeof fetch } = {}): LearnedAgent {
         const doFetch = opts.fetchFn ?? fetch;
         const policy = doFetch(url).then(async (response) => {
@@ -58,6 +71,15 @@ export class LearnedAgent implements PlayerAgent {
         return new LearnedAgent({ ...opts, policy });
     }
 
+    /**
+     * Wait for matching weights, encode the duel and choose among legal actions.
+     *
+     * @param color - Seat whose observation and action mask to use.
+     * @param state - Current two-player position.
+     * @param ctx - Zero-based move index and abort signal supplied by the orchestrator.
+     * @returns Promise of the selected engine action.
+     * @throws Rejects on loading failure, cancellation, incompatible encoding or a non-duel board.
+     */
     async move(color: PlayerColor, state: FinityGameState, ctx: MoveContext): Promise<MoveAction> {
         const policy = await this.policy;
         if (ctx.signal.aborted) throw new MoveAbortedError(ctx.signal.reason as AbortReason | undefined);

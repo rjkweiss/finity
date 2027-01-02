@@ -1,4 +1,4 @@
-/* Finity AI Playground — ported from original App.css */
+/* Style playground navigation, player controls, board layout, move history and replay controls. */
 
 html,
 body {
@@ -241,7 +241,7 @@ canvas {
   margin-bottom: 8px;
 }
 
-/* Phase 2 additions — move disambiguation chooser + result banner (rendered in #finity) */
+/* Move choices and result banner inside the board */
 .finity-disambig {
   display: flex;
   flex-wrap: wrap;

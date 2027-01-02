@@ -1,14 +1,6 @@
 """
-Finity RL - what does a trained policy actually do?
-
-    python tools/rl/python/analyze_policy.py runs/baseline-easy-s1/ckpt_20.pt
-        runs/baseline-easy-s1/final.pt
-
-For each checkpoint it plays paired-seat games with the greedy policy against
-random and Easy, and counts the learner's moves by type: how many rings,
-bridges, reversals, removals and blocker moves per game. Compare with Easy's
-own mix from the ladder (rings 43%, bridges 51%). Needs the Node server like
-the tests (run from the repo root).
+Compare trusted policy checkpoints in paired duels and count selected moves
+by action block.
 """
 from __future__ import annotations
 
@@ -30,8 +22,11 @@ BLOCKS = (
 
 def block_starts(spec: dict) -> np.ndarray:
     """
-    First action index of each move type, in BLOCKS order
-    (the layout comes from the server, not from here).
+    Read the first index of each move family in BLOCKS order.
+    Args:
+        spec: Environment specification containing actionBlocks.
+    Returns:
+        Sorted NumPy array of action offsets.
     """
     offsets = spec["actionBlocks"]
     return np.array([offsets[name] for name in BLOCKS])
@@ -39,7 +34,12 @@ def block_starts(spec: dict) -> np.ndarray:
 
 def count_by_block(actions: np.ndarray, starts: np.ndarray) -> np.ndarray:
     """
-    How many of `actions` fall in each move type's index range.
+    Bin action IDs into the encoder's contiguous move families.
+    Args:
+        actions: Valid flat action IDs.
+        starts: Ascending first index of each block.
+    Returns:
+        One decision count per block.
     """
     which = np.searchsorted(starts, actions, side="right") - 1
     return np.bincount(which, minlength=len(starts))
@@ -47,11 +47,24 @@ def count_by_block(actions: np.ndarray, starts: np.ndarray) -> np.ndarray:
 
 def counting(act_fn, starts: np.ndarray, counts: np.ndarray):
     """
-    Wrap a policy so every move the learner makes is tallied by
-    type into `counts`.
+    Wrap an evaluation policy with a counter that skips padded observations.
+    Args:
+        act_fn: Batched policy returning action IDs.
+        starts: Action block boundaries.
+        counts: Writable array accumulating counts by move family.
+    Returns:
+        Callable with the original policy's input and output contract.
     """
 
     def wrapped(obs: np.ndarray, masks: np.ndarray) -> np.ndarray:
+        """
+        Run the policy and tally actions only for nonzero observation rows.
+        Args:
+            obs: NumPy observation matrix with one row per environment.
+            masks: Boolean mask of legal action IDs per environment.
+        Returns:
+            All action IDs returned by the wrapped policy.
+        """
         actions = act_fn(obs, masks)
         live = obs.any(axis=1)
         counts[:] += count_by_block(actions[live], starts)
@@ -61,6 +74,14 @@ def counting(act_fn, starts: np.ndarray, counts: np.ndarray):
 
 
 def load(path: str, device):
+    """
+    Reconstruct the actor and critic in evaluation mode.
+    Args:
+        path: Trusted PyTorch checkpoint path.
+        device: PyTorch device for this computation.
+    Returns:
+        Model, saved iteration and cumulative environment steps.
+    """
     ckpt = torch.load(path, map_location=device, weights_only=False)
     model = MaskedActorCritic(
         ckpt["obs_dim"],
@@ -73,6 +94,13 @@ def load(path: str, device):
 
 
 def main() -> None:
+    """
+    Run the requested checkpoint and opponent comparisons and print move
+    frequencies.
+
+    Returns:
+        None.
+    """
     p = argparse.ArgumentParser()
     p.add_argument("checkpoints", nargs="+")
     p.add_argument("--opponents", nargs="+", default=["random", "easy"])

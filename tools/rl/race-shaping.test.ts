@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { applyMove, createGame, generatePathPattern } from '@finity/engine';
+import { applyMove, createGame, generatePathPattern, legalMoves, type ArrowColor } from '@finity/engine';
 import type { FinityGameState, PlayerColor } from '@finity/engine';
-import { RACE_WEIGHTS, createBuiltinAgent } from '@finity/agents';
+import { createBuiltinAgent } from '@finity/agents';
+import probes from '../training-runner/probes.json';
 import { FinityEnv, mulberry32 } from './finity-env';
-import { createShaping, potentialShaping, racePotential } from './race-shaping';
+import { RACE_WEIGHTS, createShaping, potentialShaping, racePotential } from './race-shaping';
 
 const W = { race: RACE_WEIGHTS.race, urgency: RACE_WEIGHTS.urgency, objective: RACE_WEIGHTS.objective };
 const opening = (seed: number): FinityGameState =>
@@ -41,7 +42,15 @@ describe('racePotential', () => {
     });
 
     it('is the negative of the opponent\'s view for the symmetric variants, and 0 once the game is over', async () => {
-        const positions = await gamePositions(3);
+        // The current Easy-vs-Easy game can reach the harness cap still playing.
+        // A recorded legal finish tests terminal shaping independently of bot changes.
+        const duel = probes.find(p => p.size === 2)!;
+        let state = createGame({ playerColors: ['cyan', 'yellow'], boardSize: 2 }, [...duel.pattern] as ArrowColor[]);
+        const positions = [state];
+        for (const i of duel.indices) {
+            state = applyMove(state, legalMoves(state)[i]);
+            positions.push(state);
+        }
         let nonZero = 0;
         for (const s of positions) {
             for (const variant of ['full', 'race-urgency'] as const) {

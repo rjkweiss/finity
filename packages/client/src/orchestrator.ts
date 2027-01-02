@@ -1,6 +1,7 @@
-// The turn loop. Replaces the old GameManager. It is the single source of
-// truth for game state, and it depends ONLY on the engine + agent interface — no
-// React, no p5, no pixels. That is what lets step 4 prove it headlessly.
+/**
+ * @file Coordinate one game across asynchronous agents, enforcing turn limits, recording moves and
+ * notifying subscribers.
+ */
 
 import {
     applyMove,
@@ -25,10 +26,33 @@ import {
     type PlayerAgent,
 } from '@finity/agents';
 
-/** Phase 3 will provide the real recorder; the orchestrator only needs this slice. */
+/** Recorder operations the controller uses at game and turn boundaries. */
 export interface GameRecorderLike {
+
+    /**
+     * Start or reset a recording.
+     *
+     * @param initialState - Position before the first new action.
+     * @returns No value.
+     */
     begin?(initialState: FinityGameState): void;
+
+    /**
+     * Append a successfully applied action.
+     *
+     * @param move - Applied engine move.
+     * @param color - Seat that took the turn.
+     * @param state - Position after applying the move.
+     * @returns No value.
+     */
     recordMove(move: MoveAction, color: PlayerColor, state: FinityGameState): void;
+
+    /**
+     * Close the recording with the completed outcome.
+     *
+     * @param result - Final result and position.
+     * @returns No value.
+     */
     finalize(result: GameResult): void;
 }
 
@@ -39,46 +63,78 @@ export type PlayMode = 'paused' | 'playing';
 export type AgentMap = Partial<Record<PlayerColor, PlayerAgent>>;
 
 export interface OrchestratorEvents {
+    /**
+     * Respond to a published game state.
+     *
+     * @param state - Current controller state, treated as read-only.
+     * @returns No value.
+     */
     state: (state: FinityGameState) => void;
+
+    /**
+     * Observe a new agent request.
+     *
+     * @param info - Acting color and zero-based move index.
+     * @returns No value.
+     */
     'turn:start': (info: { color: PlayerColor; moveIndex: number }) => void;
+
+    /**
+     * Observe a successfully applied turn.
+     *
+     * @param info - Acting color, index and accepted move.
+     * @returns No value.
+     */
     'turn:end': (info: { color: PlayerColor; moveIndex: number; move: MoveAction }) => void;
+
+    /**
+     * Receive the finalized outcome.
+     *
+     * @param result - Result after end callbacks and recording.
+     * @returns No value.
+     */
     'game:over': (result: GameResult) => void;
+
+    /**
+     * Handle an exception reported by the turn loop.
+     *
+     * @param error - Error that paused play.
+     * @returns No value.
+     */
     error: (error: Error) => void;
-    /** Play mode let's the UI keep play/pause in sync without polling */
+
+    /**
+     * Keep playback controls synchronized with the loop.
+     *
+     * @param mode - New paused or playing mode.
+     * @returns No value.
+     */
     mode: (mode: PlayMode) => void;
 }
 
 export interface OrchestratorOptions {
     config: GameConfig;
     agents: AgentMap;
-    /** The 8-cone b/w sequence. REQUIRED unless `initialState` is supplied — the engine
-     *  does NOT generate it (createGame takes it as an argument). */
+    /** Eight indicators in traversal order. Required unless initialState is supplied. */
     pathPattern?: ArrowColor[];
     recorder?: GameRecorderLike;
     /** Per-agent-type move budget in ms. `null` = no limit (the default for humans). */
     timeouts?: Partial<Record<AgentType, number | null>>;
-    /** Replay/restore: start from this exact state instead of createGame(). This is how
-     *  step 4 injects a known path pattern. */
+    /** Optional restored position. Takes precedence over pathPattern. */
     initialState?: FinityGameState;
-    /** Phase 6: when true, every move is checked for membership in legalMoves() before
-     *  applying (defends against untrusted agents). The engine has no standalone
-     *  validateMove(), and legal Moves IS the legality oracle, so this is the check.
-     *  Default false: Phase 2 sources (human picks, scripted replays) are already legal. */
+    /** Check every submitted move against legalMoves before applying it. Defaults to true. */
     validateMoves?: boolean;
-    /**
-     * Pause between auto-played (play() loop only; step() is never delayed).
-     *  Makes AI-vs-AI games watchable move by move. Default 0 (no pacing).
-     */
+    /** Pause between automatic turns in milliseconds. Defaults to zero and never delays step(). */
     turnDelayMs?: number;
-    /**
-     * End game as a draw when the same position (state.zobristHash) recurs this many
-     * times. CONFIRM W/ TONY
-     */
+    /** Controller fallback on position hashes. Omitted or null means five. The engine has its own rule. */
     repetitionLimit?: number | null;
-    /**
-     * Absolute safety net: force a draw at this many total moves - default 1000
-     */
+    /** Stop at this many moves. Defaults to 1,000. Pass null to disable the cap. */
     maxMoves?: number | null;
+    /**
+     * Supply the controller's time source.
+     *
+     * @returns Current time in milliseconds.
+     */
     now?: () => number; // injectable clock for deterministic tests
 }
 
@@ -96,6 +152,12 @@ export class GameOrchestrator {
     private readonly agents: AgentMap;
     private readonly recorder?: GameRecorderLike;
     private readonly timeouts: Record<AgentType, number | null>;
+
+    /**
+     * Read time for opponent notifications and duration tracking.
+     *
+     * @returns Timestamp in milliseconds.
+     */
     private readonly now: () => number;
     private readonly initialState: FinityGameState;
     private readonly validateMoves: boolean;
@@ -123,6 +185,13 @@ export class GameOrchestrator {
         error: new Set(),
     };
 
+    /**
+     * Initialize a paused game, start recording and notify agents.
+     *
+     * @param opts - Configuration, assigned agents, initial state or pattern, and optional limits,
+     *   clock and recorder.
+     * @throws If both a starting position and a path pattern are absent.
+     */
     constructor(opts: OrchestratorOptions) {
         this.now = opts.now ?? (() => Date.now());
         if (opts.initialState) {
@@ -145,54 +214,126 @@ export class GameOrchestrator {
         for (const agent of this.allAgents()) agent.onGameStart?.(opts.config);
     }
 
-    // ---- read access (the hook's snapshot source) -----------------------------
+    /**
+     * Read the controller's original starting position.
+     *
+     * @returns Initial or restored state supplied at construction.
+     */
     getInitialState(): FinityGameState {
         return this.initialState;
     }
+
+    /**
+     * Read the live game without cloning it.
+     *
+     * @returns Current state reference for read-only use.
+     */
     getState(): FinityGameState {
         return this.state;
     }
+
+    /**
+     * Inspect the recorded outcome.
+     *
+     * @returns Final result, or null until completion.
+     */
     getResult(): GameResult | null {
         return this.result;
     }
+
+    /**
+     * Read the automatic loop's requested mode.
+     *
+     * @returns Playing or paused.
+     */
     getPlayMode(): PlayMode {
         return this.playMode;
     }
+
+    /**
+     * Resolve the active turn index.
+     *
+     * @returns Acting seat during play. Check isOver before requesting a move.
+     */
     currentColor(): PlayerColor {
         return currentPlayer(this.state);
     }
+
+    /**
+     * Generate the filtered actions for this turn.
+     *
+     * @returns Current seat's legal actions.
+     */
     legalMoves(): MoveAction[] {
-        // implements the filtered legal moves from possible moves
         return engineLegalMoves(this.state, this.currentColor());
     }
+
+    /**
+     * Look up the controller assigned to a seat.
+     *
+     * @param color - Seat color to look up.
+     * @returns Registered agent, or undefined for an unassigned color.
+     */
     agentFor(color: PlayerColor): PlayerAgent | undefined {
         return this.agents[color];
     }
+
+    /**
+     * Check whether the board has reached its terminal state.
+     *
+     * @returns True when play has ended.
+     */
     isOver(): boolean {
         return this.state.playStatus === 'over' || isGameOver(this.state);
     }
     /**
-     * Pause between turns so a human can follow AI moves. Takes effect from
-     * the next turn, so it can be changed mid-game (e.g. from a slider).
+     * Set the delay used between subsequent automated turns.
+     *
+     * @param ms - Milliseconds to wait, clamped to at least zero.
+     * @returns No value.
      */
     setTurnDelay(ms: number): void {
         this.turnDelayMs = Math.max(0, ms);
     }
+
+    /**
+     * Inspect the configured autoplay pacing.
+     *
+     * @returns Delay in milliseconds.
+     */
     getTurnDelay(): number {
         return this.turnDelayMs;
     }
 
-    // ---- subscriptions ---------------------------------------------------------
-
+    /**
+     * Observe published board states.
+     *
+     * @param onState - Callback receiving the current state.
+     * @returns Function that unregisters the listener.
+     */
     subscribe(onState: OrchestratorEvents['state']): () => void {
         return this.on('state', onState);
     }
 
+    /**
+     * Register a typed game event handler.
+     *
+     * @param event - Event name.
+     * @param handler - Listener for this event's payload.
+     * @returns Function that removes this handler.
+     */
     on<K extends keyof OrchestratorEvents>(event: K, handler: OrchestratorEvents[K]): () => void {
         this.listeners[event].add(handler);
         return () => this.listeners[event].delete(handler);
     }
 
+    /**
+     * Notify the listeners for one event synchronously.
+     *
+     * @param event - Event name.
+     * @param args - Arguments matching the event's handler signature.
+     * @returns No value.
+     */
     private emit<K extends keyof OrchestratorEvents>(
         event: K,
         ...args: Parameters<OrchestratorEvents[K]>
@@ -202,8 +343,12 @@ export class GameOrchestrator {
         }
     }
 
-    // ---- control ---------------------------------------------------------------
-
+    /**
+     * Start or resume autoplay, sharing any turn already underway.
+     *
+     * @returns Promise of the final result or null when paused or already running. Turn errors reject
+     *   the promise.
+     */
     async play(): Promise<GameResult | null> {
         // set the mode first so play() acts as "resume" when a loop is already running
         this.setPlayMode('playing');
@@ -226,10 +371,20 @@ export class GameOrchestrator {
         return this.result;
     }
 
+    /**
+     * Stop further automatic turns while allowing an outstanding request to settle.
+     *
+     * @returns No value.
+     */
     pause(): void {
         this.setPlayMode('paused');
     }
 
+    /**
+     * Play one undelayed turn when idle, or pause a running loop.
+     *
+     * @returns Promise settling after the turn or immediately if no turn starts.
+     */
     async step(): Promise<void> {
         if (this.running) {
             this.pause();
@@ -239,7 +394,11 @@ export class GameOrchestrator {
         await this.runTurn();
     }
 
-    /** Play one turn, recording it as the in-flight turn until it settles */
+    /**
+     * Track a turn until it settles and clear only its own pending reference.
+     *
+     * @returns Promise of turn completion or failure.
+     */
     private runTurn(): Promise<void> {
         const turn: Promise<void> = this.playTurn().finally(() => {
             if (this.inFlight === turn) this.inFlight = null;
@@ -249,6 +408,12 @@ export class GameOrchestrator {
         return turn;
     }
 
+    /**
+     * Update playback mode and emit an event only on change.
+     *
+     * @param mode - Requested loop mode.
+     * @returns No value.
+     */
     private setPlayMode(mode: PlayMode): void {
         if (this.playMode === mode) return;
         this.playMode = mode;
@@ -256,8 +421,10 @@ export class GameOrchestrator {
     }
 
     /**
-     * `color` concedes the game - with two players, the other one wins with more players,
-     * the conceder drops out and play continues
+     * Record a concession and cancel any request for that seat.
+     *
+     * @param color - Player leaving the game.
+     * @returns No value.
      */
     concede(color: PlayerColor): void {
         if (this.isOver() || this.state.defaulted.includes(color)) return;
@@ -267,10 +434,22 @@ export class GameOrchestrator {
         this.markDefault(color, 'concession');
     }
 
+    /**
+     * Send a cancellation signal without directly changing standings.
+     *
+     * @param reason - Reason forwarded to the current agent.
+     * @returns No value.
+     */
     abortCurrentTurn(reason: AbortReason): void {
         this.currentAbort?.abort(reason);
     }
 
+    /**
+     * Cancel the current request, pause play, clear results and restart recording.
+     *
+     * @param toState - Optional position to display in place of the original starting state.
+     * @returns No value.
+     */
     reset(toState?: FinityGameState): void {
         this.abortCurrentTurn({ kind: 'new-game' });
         this.setPlayMode('paused');
@@ -285,6 +464,11 @@ export class GameOrchestrator {
         this.positionCounts.clear();
     }
 
+    /**
+     * Pause the game, cancel the active request and release agents and listeners.
+     *
+     * @returns No value.
+     */
     dispose(): void {
         // stop the play() loop once the aborted turn unwinds
         this.setPlayMode('paused');
@@ -295,7 +479,13 @@ export class GameOrchestrator {
         );
     }
 
-    // ---- the turn -------------------------------------------------------------
+    /**
+     * Retire a seat and either pass the turn or rank the last remaining player.
+     *
+     * @param color - Seat to remove from rotation.
+     * @param reason - Reason to retain for the outcome.
+     * @returns No value.
+     */
     private markDefault(color: PlayerColor, reason: GameResult['reason']): void {
         if (this.state.defaulted.includes(color)) return;
 
@@ -335,6 +525,11 @@ export class GameOrchestrator {
         this.notifyState();
     }
 
+    /**
+     * Scan cyclically past finished and defaulted players.
+     *
+     * @returns Next continuing index, falling back to the current index if none exists.
+     */
     private nextActiveTurnIndex(): number {
         const colors = this.state.config.playerColors;
         let idx = this.state.turnIndex;
@@ -348,6 +543,13 @@ export class GameOrchestrator {
         return this.state.turnIndex;
     }
 
+    /**
+     * Request a move on a cloned state, validate when enabled, apply it and publish the result.
+     *
+     * @returns Promise resolving after a completed or externally cancelled request.
+     * @throws Rejects overlapping turns, missing agents, timeouts, illegal moves and other agent
+     *   errors.
+     */
     private async playTurn(): Promise<void> {
         if (this.turnInFlight) throw new Error('A turn is already in flight');
         if (this.isOver()) return;
@@ -386,8 +588,7 @@ export class GameOrchestrator {
                 throw err;
             }
 
-            // The engine has no standalone validateMove(); legalMoves() is the legality
-            // oracle. Only enforce membership when guarding untrusted agents (Phase 6).
+            // Validate against the canonical state after the agent used a private clone.
             if (this.validateMoves && !this.isLegal(color, move)) {
                 this.markDefault(color, 'forfeit');
                 throw new IllegalMoveError(color, move, 'not in legalMoves()');
@@ -395,7 +596,7 @@ export class GameOrchestrator {
 
             this.state = applyMove(this.state, move);
 
-            // Repetition tracking: ZobristHash is a full-fold of the hashes mean equal positions
+            // This fallback uses the side-aware hash after each applied move.
             if (this.repetitionLimit != null && this.state.playStatus === 'playing') {
                 const n = (this.positionCounts.get(this.state.zobristHash) ?? 0) + 1;
                 this.positionCounts.set(this.state.zobristHash, n);
@@ -430,6 +631,11 @@ export class GameOrchestrator {
         }
     }
 
+    /**
+     * Apply pacing only before a continuing nonlocal-human turn during autoplay.
+     *
+     * @returns Promise that resolves after any applicable wait.
+     */
     private async interTurnDelay(): Promise<void> {
         if (this.turnDelayMs <= 0) return;
         if (this.playMode !== 'playing' || this.isOver()) return;
@@ -437,15 +643,26 @@ export class GameOrchestrator {
         await new Promise((resolve) => setTimeout(resolve, this.turnDelayMs));
     }
 
+    /**
+     * Check the current signal's cancellation reason.
+     *
+     * @param ac - Abort controller for the request.
+     * @returns True for a timeout abort.
+     */
     private abortedByTimeout(ac: AbortController): boolean {
         return ac.signal.aborted && (ac.signal.reason as AbortReason | undefined)?.kind === 'timeout';
     }
 
     /**
-     * Awaits the agent's move, but a timeout or external abort rejects the await even
-     * if the agent never honors its signal. A misbehaving agent's promise is then
-     * orphaned (the real sandbox would terminate its worker); the orchestrator does
-     * not hang.
+     * Stop waiting for a move on abort even if the agent ignores its signal.
+     *
+     * @param agent - Player implementation to call.
+     * @param color - Acting seat.
+     * @param snapshot - Cloned state for the request.
+     * @param ac - Turn-scoped cancellation controller.
+     * @param moveIndex - Zero-based action number.
+     * @param budget - Timeout in milliseconds, or null for no deadline.
+     * @returns Promise of the agent's move, rejected on timeout, cancellation or agent failure.
      */
     private callWithAbort(
         agent: PlayerAgent,
@@ -456,6 +673,11 @@ export class GameOrchestrator {
         budget: number | null,
     ): Promise<MoveAction> {
         return new Promise<MoveAction>((resolve, reject) => {
+            /**
+             * Reject the pending request with a timeout or cancellation error.
+             *
+             * @returns No value.
+             */
             const rejectForAbort = () =>
                 reject(
                     this.abortedByTimeout(ac)
@@ -466,6 +688,12 @@ export class GameOrchestrator {
                 rejectForAbort();
                 return;
             }
+
+            /**
+             * Forward the turn signal's cancellation to the pending promise.
+             *
+             * @returns No value.
+             */
             const onAbort = () => rejectForAbort();
             ac.signal.addEventListener('abort', onAbort, { once: true });
             agent.move(color, snapshot, { signal: ac.signal, moveIndex }).then(
@@ -481,14 +709,34 @@ export class GameOrchestrator {
         });
     }
 
+    /**
+     * Check structural membership in the engine's legal action list.
+     *
+     * @param color - Seat requesting the move.
+     * @param move - Action returned by the agent.
+     * @returns True when a matching action exists.
+     */
     private isLegal(color: PlayerColor, move: MoveAction): boolean {
         return engineLegalMoves(this.state, color).some((m) => sameMove(m, move));
     }
 
+    /**
+     * Collect the assigned entries of the partial seat map.
+     *
+     * @returns Array of present agent instances.
+     */
     private allAgents(): PlayerAgent[] {
         return Object.values(this.agents).filter((a): a is PlayerAgent => a != null);
     }
 
+    /**
+     * Deliver a timestamped action to each other seat's observer.
+     *
+     * @param color - Player who acted.
+     * @param move - Accepted action.
+     * @param moveIndex - Zero-based move number.
+     * @returns No value.
+     */
     private broadcastOpponentMove(color: PlayerColor, move: MoveAction, moveIndex: number): void {
         const recorded: RecordedMove = { move, color, timestamp: this.now(), moveIndex };
         for (const [c, agent] of Object.entries(this.agents)) {
@@ -496,9 +744,13 @@ export class GameOrchestrator {
         }
     }
 
+    /**
+     * Assemble the final result, pause play, notify agents and finalize the recording.
+     *
+     * @returns No value.
+     */
     private finishGame(): void {
-        // The engine knows *that* the game is over; deriving *why* (path_complete vs
-        // deadlock draw) ideally comes from the engine too. See PHASE2-NOTES "MISS #5".
+        // Controller stop reasons take precedence over the engine outcome.
         const engineReason = this.state.endReason;
         const reason: GameResult['reason'] =
             this.stopReason
@@ -522,13 +774,23 @@ export class GameOrchestrator {
         this.emit('game:over', this.result);
     }
 
+    /**
+     * Publish the current position to state subscribers.
+     *
+     * @returns No value.
+     */
     private notifyState(): void {
         this.emit('state', this.state);
     }
 }
 
-/** Structural move equality — the engine moves are plain JSON, so compare the fields
- *  that define a move. Used only for the optional membership check. */
+/**
+ * Compare the move type, station and both piece records.
+ *
+ * @param a - Legal reference action.
+ * @param b - Submitted action.
+ * @returns True if all action-defining fields match.
+ */
 function sameMove(a: MoveAction, b: MoveAction): boolean {
     return (
         a.type === b.type &&
@@ -538,6 +800,13 @@ function sameMove(a: MoveAction, b: MoveAction): boolean {
     );
 }
 
+/**
+ * Compare optional pieces by shallow field equality.
+ *
+ * @param a - Expected piece.
+ * @param b - Submitted piece.
+ * @returns True when both values match or their piece fields are equal.
+ */
 function samePiece(a: unknown, b: unknown): boolean {
     if (a == null || b == null) return a === b;
     const x = a as Record<string, unknown>;

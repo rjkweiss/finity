@@ -1,21 +1,43 @@
-/** Optional historical regression only. Nothing in the trainer imports the archive. */
+/**
+ * @file Audit immediate Hard wins and short defensive alternatives on the accepted historical duel
+ * positions.
+ */
+
 import { applyMove, currentPlayer, legalMoves, ringCount } from '@finity/engine';
 import type { FinityGameState, MoveAction } from '@finity/engine';
 import { hardSearch } from '@finity/agents';
 import { readGames } from './history';
 
+/**
+ * Apply a move and exclude repetition before checking first place.
+ *
+ * @param s - Pre-move state.
+ * @param m - Legal action to try.
+ * @returns True if the acting seat wins with this action.
+ */
 function win(s: FinityGameState, m: MoveAction) {
     const after = applyMove(s, m);
     return after.endReason !== 'repetition' && after.winners[0] === currentPlayer(s);
 }
 
-// In these two-seat games each player has one ring at C, so a count of
-// seven is necessary for the six intermediate rings needed before play.
+/**
+ * Screen for sufficient rings and test legal finishes.
+ *
+ * @param s - Duel state to check.
+ * @returns First immediate win or undefined if none is found.
+ */
 function immediate(s: FinityGameState) {
     if (s.playStatus !== 'playing' || ringCount(s, currentPlayer(s)) < 7) return;
     return legalMoves(s).find(m => win(s, m));
 }
 
+/**
+ * Look for a loss on this move or the opponent's next action.
+ *
+ * @param s - Current duel state.
+ * @param m - Legal candidate move.
+ * @returns True when the move avoids a void and immediate defeat.
+ */
 function safe(s: FinityGameState, m: MoveAction) {
     const after = applyMove(s, m);
     if (after.endReason === 'repetition') return false;

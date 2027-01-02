@@ -1,12 +1,6 @@
 /**
- * Finity — Game Record Builder
- *
- * Converts a parsed BGA log + its cone pattern into a `GameRecord` (the format
- * we persist for ML training / replay). The move list and final state are
- * produced by replaying through the engine, so the record is engine-faithful:
- * applying `record.moves` from `record.initialState` reproduces the validated
- * final state. Per-move timestamps come from the log (best-effort).
- *
+ * @file Reconstruct a versioned game record with source identifiers, player metadata and recorded
+ * deviations.
  */
 
 import type {
@@ -33,6 +27,14 @@ export interface ToGameRecordOptions {
     deviations?: { moveNumber: number; rule: string }[];
 }
 
+/**
+ * Apply resolved or translated moves and assemble a replayable record.
+ *
+ * @param game - Parsed game log.
+ * @param pattern - Eight indicators for this game.
+ * @param opts - Game ID, optional seat order, resolved actions and replay deviations.
+ * @returns Game record retaining player names and any known result. Review metadata before sharing.
+ */
 export function toGameRecord(
     game: ParsedGame,
     pattern: ArrowColor[],

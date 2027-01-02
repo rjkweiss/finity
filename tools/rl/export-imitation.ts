@@ -1,25 +1,6 @@
 /**
- * Finity RL — imitation data: turn recorded games into (position, move) training examples.
- *
- *     npx tsx tools/rl/export-imitation.ts --out data/imitation/medium-v1 [--teacher medium] <records dir or file>...
- *
- * Reads GameRecord JSON files (from `selfplay.ts --records DIR`, or the BGA records in data/records), replays
- * each game through the engine, and at every move writes what the mover saw and what it chose: the observation
- * exactly as the learner sees it (rl-encoding.ts), the legal-move mask and the chosen action index. With
- * --teacher, only the moves of agents whose id or label contains that text are kept (the other side's moves are
- * still replayed, so the positions are right). Exact duplicate games are skipped.
- *
- * Output directory (read by tools/rl/python/imitation_data.py), N = examples:
- *   meta.json         sizes, encoding version, counts, what was skipped and why
- *   binary.u8         N x 408   station and slot features, which are all 0 or 1 (one byte each)
- *   globals.f32       N x 23    the global features, float32 little-endian (some are fractions)
- *   mask.bits         N x 56    legal actions, bit j of byte k = action 8k + j
- *   action.u16        N         the chosen action index
- *   outcome.i8        N         +1 if the mover's side won the game, -1 if it lost, 0 for a draw
- *   value_weight.u8   N         1 if the outcome is a real result (path, forced draw), 0 if not (repetition,
- *                               move cap, concession, unfinished), so a value head is not trained on it
- *   game.u32, ply.u16 N         which game (line of games.jsonl) and which ply each example came from
- *   games.jsonl       one line per game kept
+ * @file Export imitation samples from two-player records with legal masks, action labels, outcome
+ * weights and game identifiers.
  */
 
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -62,7 +43,12 @@ export interface GameSummary {
     skippedMoves: number;
 }
 
-/** All .json files under the given paths (directories are searched recursively), sorted. */
+/**
+ * Recursively collect JSON records in stable order.
+ *
+ * @param paths - Files and directories to search.
+ * @returns Sorted list of input file paths.
+ */
 export function listRecordFiles(paths: string[]): string[] {
     const out: string[] = [];
     const walk = (p: string): void => {
@@ -76,6 +62,13 @@ export function listRecordFiles(paths: string[]): string[] {
     return out;
 }
 
+/**
+ * Replay distinct duel records and retain encodable decisions from the selected teacher seats.
+ *
+ * @param files - Record paths in processing order.
+ * @param opts - Optional teacher filter for agent names and identifiers.
+ * @returns Packed arrays, dimensions, per-game summaries and skip counts.
+ */
 export function exportRecords(files: string[], opts: ExportOptions = {}): ExportResult {
     const layout = makeLayout(2);
     const binaryDim = layout.obsDim - 23;
@@ -86,6 +79,13 @@ export function exportRecords(files: string[], opts: ExportOptions = {}): Export
     const action: number[] = [], outcome: number[] = [], valueWeight: number[] = [], gameIx: number[] = [], plyIx: number[] = [];
     const games: GameSummary[] = [];
     const skipped: Record<string, number> = {};
+
+    /**
+     * Increment one rejection or omission counter.
+     *
+     * @param why - Reason for dropping a file, game or action.
+     * @returns No value.
+     */
     const skip = (why: string): void => { skipped[why] = (skipped[why] ?? 0) + 1; };
     const seen = new Set<string>();
 
@@ -103,6 +103,12 @@ export function exportRecords(files: string[], opts: ExportOptions = {}): Export
         if (seen.has(key)) { skip('duplicate game'); continue; }
         seen.add(key);
 
+        /**
+         * Match a seat's agent ID or label against the requested substring.
+         *
+         * @param c - Acting seat in the current record.
+         * @returns True for a matching teacher or when no filter is set.
+         */
         const isTeacher = (c: PlayerColor): boolean => {
             if (!teacher) return true;
             const a = rec.agents?.[c];
@@ -163,6 +169,13 @@ export function exportRecords(files: string[], opts: ExportOptions = {}): Export
         games.push({ index, file, gameId: rec.gameId, reason, winners, plies: rec.moves.length, examples, teacherSeats, skippedMoves });
     }
 
+    /**
+     * Pack numeric labels in the requested element format.
+     *
+     * @param values - Ordered numeric values.
+     * @param Ctor - Typed array constructor defining element width and sign.
+     * @returns Node buffer backed by the new typed array.
+     */
     const typed = (values: number[], Ctor: Uint8ArrayConstructor | Uint16ArrayConstructor | Uint32ArrayConstructor | Int8ArrayConstructor) =>
         Buffer.from(new Ctor(values).buffer);
     return {
@@ -186,6 +199,14 @@ export function exportRecords(files: string[], opts: ExportOptions = {}): Export
     };
 }
 
+/**
+ * Write packed arrays, game summaries and a metadata manifest.
+ *
+ * @param dir - Output directory, created if necessary.
+ * @param r - Collected examples from exportRecords.
+ * @param extra - Additional metadata merged into the manifest.
+ * @returns No value.
+ */
 export function writeDataset(dir: string, r: ExportResult, extra: Record<string, unknown> = {}): void {
     mkdirSync(dir, { recursive: true });
     const files: Record<string, Buffer> = {
@@ -211,6 +232,12 @@ export function writeDataset(dir: string, r: ExportResult, extra: Record<string,
     }, null, 2));
 }
 
+/**
+ * Parse input paths and options, export the dataset and print a summary.
+ *
+ * @param argv - Command-line arguments after the program name.
+ * @returns No value.
+ */
 function main(argv: string[]): void {
     let out = '';
     let teacher: string | undefined;

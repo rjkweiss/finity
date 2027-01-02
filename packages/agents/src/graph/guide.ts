@@ -1,3 +1,7 @@
+/**
+ * @file Blend per-turn graph predictions with static search values and legal move priorities.
+ **/
+
 import { DRAW_ROUND_LIMIT } from '@finity/engine';
 import { checkRange, type SearchGuide } from '../search/common';
 import type { Assessment, Evaluation } from '../search/evaluate';
@@ -36,6 +40,13 @@ export class GraphGuide implements SearchGuide {
     private readonly retryCost: number;
     private readonly cache = new Map<string, ReturnType<GraphModel['forward']>>();
 
+    /**
+     * Validate mixture weights and start a fresh prediction cache.
+     *
+     * @param model - Loaded graph network shared across turns.
+     * @param options - Value, policy, depth and tactical adjustments.
+     * @throws RangeError for an invalid guide option.
+     */
     constructor(private readonly model: GraphModel, options: GuideOptions) {
         this.valueMix = checkRange('valueMix', options.valueMix ?? .75, 0, 1, false);
         this.policyMix = checkRange('policyMix', options.policyMix ?? .55, 0, 1, false);
@@ -48,6 +59,14 @@ export class GraphGuide implements SearchGuide {
         this.stats = { model: model.name, evaluations: 0, policies: 0, candidates: 0 };
     }
 
+    /**
+     * Detect a third matching quiet four-player reversal in six personal turns.
+     *
+     * @param before - Evaluation before the move.
+     * @param after - Evaluation after the move.
+     * @param choice - Legal choice being assessed.
+     * @returns Configured priority penalty, or zero if the exchange is tactical or new.
+     */
     retry(before: Evaluation, after: Evaluation, choice: Choice) {
         const m = choice.move;
         const x = m.pieceToAdd;
@@ -69,6 +88,12 @@ export class GraphGuide implements SearchGuide {
         return 0;
     }
 
+    /**
+     * Reuse an embedding for a matching board, turn, draw clock and winners within this search.
+     *
+     * @param e - Evaluation of the current position.
+     * @returns Network values and station and seat embeddings.
+     */
     private predict(e: Evaluation) {
         const s = e.position.state;
         const key = s.zobristHash + '/' + s.turnIndex + '/' + s.turnsSinceRingChange + '/' + s.winners.join(',');
@@ -81,12 +106,26 @@ export class GraphGuide implements SearchGuide {
         return result;
     }
 
+    /**
+     * Reward protected development up to seven rings.
+     *
+     * @param a - Player's support assessment.
+     * @returns Scaled bonus favoring stable rings.
+     */
     private building(a: Assessment) {
         const stable = Math.min(7, a.safeRings);
         // Full credit for a supported, protected ring. A loose ring can disappear on a cut.
         return this.development * (.75 * stable + .25 * Math.min(7, a.player.count));
     }
 
+    /**
+     * Blend duel logit differences with a heuristic lead and development bonus.
+     *
+     * @param e - Evaluation of the current position.
+     * @param hero - Root player's seat index.
+     * @param base - Heuristic duel score difference.
+     * @returns Estimated advantage including the draw-clock discount.
+     */
     advantage(e: Evaluation, hero: number, base: number) {
         const bonus = this.building(e.seats[hero]) - this.building(e.seats[1 - hero]);
         if (!this.valueMix) return base + bonus;
@@ -96,6 +135,14 @@ export class GraphGuide implements SearchGuide {
         return base + this.valueMix * (odds - base) + bonus;
     }
 
+    /**
+     * Blend multiplayer strength with a smaller learned weight after a seat retires.
+     *
+     * @param e - Evaluation of the current position.
+     * @param seat - Absolute seat index.
+     * @param base - Heuristic strength including any turn bonus.
+     * @returns Adjusted race strength for one player.
+     */
     strength(e: Evaluation, seat: number, base: number) {
         if (!this.valueMix) return base + this.building(e.seats[seat]);
         // The dataset stops at first place. Give the planner more weight for subsequent ranks.
@@ -103,6 +150,14 @@ export class GraphGuide implements SearchGuide {
         return base + mix * (this.predict(e).values[seat] * this.scale - base) + this.building(e.seats[seat]);
     }
 
+    /**
+     * Rerank early candidates while retaining tactical priorities and channel diversity.
+     *
+     * @param e - Evaluation of the current position.
+     * @param choices - Legal choices in static order.
+     * @param ply - Distance from the search root in half-moves.
+     * @returns Complete choice list in exploration order.
+     */
     order(e: Evaluation, choices: Choice[], ply: number) {
         if (!this.policyMix || ply > this.policyDepth || choices.length <= 1) return choices;
         const proposals = ply === 0 ? choices : choices.slice(0, 24);

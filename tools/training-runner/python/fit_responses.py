@@ -1,8 +1,6 @@
 """
-Offline G3 four-player improvement, using the same graph format as the browser.
-
-Run from the Finity root. Each prefix must include the exact .jsonl supplied to
-the TypeScript exporter. Colors and the held-out family gate are checked here.
+Train a four-player response model from distinct episode pools with teacher
+regularization.
 """
 
 import argparse
@@ -21,10 +19,28 @@ root = Path("tools/training-runner")
 
 
 def digest(p):
+    """
+    Fingerprint an input file by its exact bytes.
+    Args:
+        p: File path.
+    Returns:
+        Hexadecimal SHA-256 digest.
+    """
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
 def reserve_histories(episodes, seen):
+    """
+    Record each pattern and move sequence so training pools stay disjoint.
+    Args:
+        episodes: Episode records to register.
+        seen: Mutable set of previously seen history keys.
+    Returns:
+        None.
+    Raises:
+        ValueError: A history already exists in the supplied set.
+    """
+
     # Preserve the sampler's intended replay fraction across multiple
     # input files.
     for row in episodes:
@@ -38,6 +54,18 @@ def reserve_histories(episodes, seen):
 
 
 def load_prefix(path, partition, seen=None):
+    """
+    Verify four-player features and associate sampled rows with
+    source episodes.
+    Args:
+        path: Prefix shared by the binary, JSON and JSONL files.
+        partition: Expected pattern partition.
+        seen: Optional history set shared across input pools.
+    Returns:
+        Rows, metadata, actor labels, scripted flags and episode lengths.
+    Raises:
+        ValueError: No completed games remain or a history appears twice.
+    """
     array, info = dataset(path, partition)
     assert info["duplicates"] == 0 and info["bySize"]["4"] == len(array)
     if not len(array):
@@ -98,6 +126,20 @@ def load_prefix(path, partition, seen=None):
 
 @torch.no_grad()
 def targets(teacher, data, args, main):
+    """
+    Build discounted value labels and response weights and update the
+    data's supervision statistics.
+    Args:
+        teacher: Fixed parent network.
+        data: Dataset tuple from load_prefix.
+        args: Batch size, decay and weighting settings.
+        main: Whether this is the primary play dataset.
+    Returns:
+        Tensor of seat targets, training weights and teacher distributions.
+    Raises:
+        ValueError: The selected split has no supervised actions.
+    """
+
     # All probabilities are indexed by absolute player, even across turns.
     x, info, hero, scripts, lengths = data
     q, teacher_policy, result = [], [], []
@@ -169,6 +211,17 @@ def targets(teacher, data, args, main):
 
 
 def loss_fn(net, batch, t, args):
+    """
+    Combine weighted value and action losses with teacher divergence penalties.
+    Args:
+        net: Trainable station network.
+        batch: Decoded example batch.
+        t: Target rows aligned with the batch.
+        args: Loss coefficients for response focus, policy and regularization.
+    Returns:
+        Scalar differentiable training objective.
+    """
+
     values, logits = net(batch)
     q, a = values.log_softmax(-1), (logits + batch.adjustment).log_softmax(-1)
     td, vw, pw = t[:, :4], t[:, 4], t[:, 5]
@@ -188,6 +241,15 @@ def loss_fn(net, batch, t, args):
 
 @torch.no_grad()
 def measure(net, data, batch_size):
+    """
+    Compute aggregate and phase-specific evaluation statistics.
+    Args:
+        net: Network switched to evaluation mode.
+        data: Dataset tuple from load_prefix.
+        batch_size: Maximum rows per forward pass.
+    Returns:
+        Score summaries by seat group, phase and other subsets.
+    """
     net.eval()
     array, _, hero, *_ = data
     pieces = []
@@ -220,12 +282,26 @@ def measure(net, data, batch_size):
     ys = torch.cat(pieces).numpy()
 
     def calc(y):
+        """
+        Summarize the measurements for one evaluation subset.
+        Args:
+            y: Selected rows of per-position statistics.
+        Returns:
+            Metric dictionary or an empty dictionary for no rows.
+        """
         if not len(y):
             return {}
         a = y[(y[:, 10] > 0) & (y[:, 7] % 2 == 1)]
         w = a[(a[:, 7] == a[:, 8]) & (a[:, 9] >= 16)]
 
         def avg(k):
+            """
+            Take the mean of a metric when data exists.
+            Args:
+                k: Metric values to average.
+            Returns:
+                Scalar average or None for an empty tensor.
+            """
             return float(k.mean()) if len(k) else None
 
         return {
@@ -250,6 +326,12 @@ def measure(net, data, batch_size):
 
 
 def main():
+    """
+    Load separate response pools, train candidate checkpoints and record the
+    selected epoch.
+    Returns:
+        None.
+    """
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--fresh", nargs="+", required=True)
     cli.add_argument("--replay")

@@ -1,28 +1,34 @@
 #!/usr/bin/env bash
-# Finity RL: step 4 of the route to a competitive learned agent.
-#
-#   A. 10,000 more Medium games (5,000 against Medium, 2,500 against Easy, 2,500 against weighted random)
-#   B. export them, and train copies with hidden 512 and 1024 on all the data (about 830,000 examples)
-#   C. pick the copy that WINS most often against Medium (wins against Easy break a tie); draws do not count,
-#      because round 3 showed a score can rise through draws while wins fall
-#   D. RL on top of it against Easy and Medium with a drawn game scored like a loss (--draw-reward -1), so
-#      stalling to a draw no longer pays; 1,000,000 steps by default
-#   E. zip the results
-#
-# Needs the draw-reward edits applied first (see the learner guide). Run from the repo root, .venv active, plugged in:
-#     caffeinate -i bash tools/rl/run_round4.sh
-# About 6 hours (estimate: 2 hours of games, 25 minutes of copies, about 3.3 hours of RL), so best overnight.
-# Shorter RL:  RL_STEPS=500000 bash tools/rl/run_round4.sh   (about 1.7 hours less). Safe to stop and restart.
+# Run the Round 4 cloning and win-based selection experiment with a negative draw reward. Partial
+# matches are replaced.
+# Run from the repository root. Check tools/rl/README.md and the output paths before starting.
 
 set -u -o pipefail
 ROOT=data/imitation
 SHARDS="${SHARDS:-4}"
 RL_STEPS="${RL_STEPS:-1000000}"
 mkdir -p "$ROOT/records" runs
+
+# Print a timestamped progress heading.
+# Arguments: $1 identifies the current stage.
+# Returns: Exit status of the final echo.
 step() { echo; echo "=== $(date '+%H:%M:%S')  $1"; }
+
+# Count JSON record filenames directly in one directory.
+# Arguments: $1 is the record directory.
+# Returns: Prints the count and tolerates an empty or missing directory.
 count() { ls "$1" 2>/dev/null | grep -c '\.json$' || true; }
+
+# Check for the named run's final checkpoint.
+# Arguments: $1 is the run name.
+# Returns: Zero if runs/$1/final.pt exists as a file, nonzero otherwise.
 done_run() { [ -f "runs/$1/final.pt" ]; }
 
+# Skip a complete dataset or replace its partial records and launch sharded matches.
+# Arguments: $1 names the dataset, $2 and $3 are agent specs, $4 is the game count and $5 is the
+#   seed.
+# Returns: Zero on normal completion even when fewer records than requested were written. Inspect
+#   the shard logs.
 play() {   # play NAME SPEC_A SPEC_B GAMES SEED
     local name=$1 a=$2 b=$3 games=$4 seed=$5 dir="$ROOT/records/$1"
     if [ "$(count "$dir")" -ge "$games" ]; then echo "skip $name: $(count "$dir") games already recorded"; return; fi

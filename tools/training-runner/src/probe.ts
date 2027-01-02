@@ -1,4 +1,8 @@
-/** Numerical parity probes. Emit real positions with every candidate in static order. */
+/**
+ * @file Emit graph inputs and TypeScript logits for numerical comparison with PyTorch across all
+ * legal actions.
+ */
+
 import { readFileSync } from 'node:fs';
 import { applyMove, legalMoves } from '@finity/engine';
 import { GraphModel } from '@finity/agents';

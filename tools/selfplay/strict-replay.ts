@@ -1,24 +1,6 @@
 /**
- * Finity — Strict Replay
- *
- * Replays a parsed BGA game through the engine and refuses to continue past a
- * move the engine would not itself allow. replay-validator.ts only checks
- * orphan counts and the winner, and applyMove trusts its input (it will, for
- * example, drop an arrow onto a blocker's slot and silently delete the
- * blocker), so a replay can look clean while the board has already diverged
- * from the real game.
- *
- * Per move this checks that
- *   - it is the logged player's turn,
- *   - the slot a piece lands in is empty, and a piece being removed or
- *     reversed is really there,
- *   - the move is in legalMoves(state, color) (no-undo rule included).
- *
- * The log gives only the DESTINATION of a blocker move, not which of the
- * player's two blockers moved. Both candidates are tried, depth first, and the
- * one that keeps the rest of the game consistent wins. The result carries the
- * resolved MoveAction list, which record-builder and replay-validator use in
- * place of toMoveAction.
+ * @file Backtrack over ambiguous historical blocker origins and check each move against engine
+ * legality with a recorded archive exception.
  */
 
 import type { ArrowColor, FinityGameState, MoveAction, PlayerColor } from '@finity/engine';
@@ -29,8 +11,10 @@ import { toMoveAction, type ParsedAction, type ParsedGame } from '../parsers/gam
 const MAX_NODES = 20_000;
 
 /**
- * Identity of a move for membership tests against legalMoves. A blocker move
- * is keyed by destination only, because the log cannot say which blocker moved.
+ * Canonicalize an action for membership checks.
+ *
+ * @param m - Candidate or legal engine action.
+ * @returns Comparable move identifier.
  */
 export function moveKey(m: MoveAction): string {
     const add = m.pieceToAdd;
@@ -49,12 +33,11 @@ export function moveKey(m: MoveAction): string {
 }
 
 /**
- * The rulebook forbids placing a bridge of the same colour, in either direction,
- * in the slot a bridge was just removed from, and gives an orphan exception only
- * for reversals ("Other rules and restrictions", no immediate undo). BGA allowed
- * this placement in games 181335828 and 185463262: the removal orphaned the
- * placer's own rings (turnsSinceRingChange is 0 once rings are cleared) and the
- * same bridge was put straight back. Pending a ruling from Tony.
+ * Recognize the archive's immediate same-color replacement after a ring change.
+ *
+ * @param state - State after the preceding removal.
+ * @param m - Proposed arrow placement.
+ * @returns True for the replacement exception recorded by this replay tool.
  */
 function isOrphanedReplacement(state: FinityGameState, m: MoveAction): boolean {
     const last = state.moveHistory[state.moveHistory.length - 1]?.move;
@@ -71,7 +54,13 @@ function isOrphanedReplacement(state: FinityGameState, m: MoveAction): boolean {
     );
 }
 
-/** A reason the move cannot be applied to this board, or null if it can. */
+/**
+ * Check slot occupancy before the full legal-move lookup.
+ *
+ * @param state - State before the action.
+ * @param m - Proposed replay move.
+ * @returns Conflict description or null when the slot checks pass.
+ */
 export function strictViolation(state: FinityGameState, m: MoveAction): string | null {
     const slots = state.board.slots;
     const add = m.pieceToAdd;
@@ -119,6 +108,14 @@ export interface StrictReplay {
     failure?: StrictFailure;
 }
 
+/**
+ * Search for a consistent sequence, recording the replacement-after-orphaning exception.
+ *
+ * @param game - Parsed historical duel.
+ * @param pattern - Eight colors from its pattern dump.
+ * @param playerColors - Seat colors in first-move order, default cyan and yellow.
+ * @returns Resolved actions and deviations on success, or the furthest recorded failure.
+ */
 export function strictReplay(
     game: ParsedGame,
     pattern: ArrowColor[],
@@ -131,12 +128,28 @@ export function strictReplay(
     const deviations: BgaDeviation[] = [];
     let nodes = 0;
     let failure: StrictFailure | undefined;
+
+    /**
+     * Remember the failure at the latest reached action.
+     *
+     * @param i - Zero-based move index.
+     * @param reason - Explanation of the failed replay step.
+     * @returns No value.
+     */
     const note = (i: number, reason: string): void => {
         if (failure && i < failure.moveIndex) return;
         const pm = game.moves[i];
         failure = { moveIndex: i, moveNumber: pm.moveNumber, kind: pm.action.kind, reason };
     };
 
+    /**
+     * Enumerate possible source blockers or translate an unambiguous instruction.
+     *
+     * @param action - Parsed log action.
+     * @param color - Acting seat.
+     * @param s - Position before the action.
+     * @returns Plausible move objects to check for legality.
+     */
     const candidates = (action: ParsedAction, color: PlayerColor, s: FinityGameState): MoveAction[] => {
         if (action.kind !== 'move-blocker') return [toMoveAction(action, color, s)];
         const own = s.board.slots.flatMap((sl) =>
@@ -148,6 +161,13 @@ export function strictReplay(
         }));
     };
 
+    /**
+     * Try legal reconstructions recursively, rolling back actions and deviations on failure.
+     *
+     * @param i - Next log move index.
+     * @param s - Position after the accepted prefix.
+     * @returns True when a complete path has been retained.
+     */
     const walk = (i: number, s: FinityGameState): boolean => {
         if (i === game.moves.length) return true;
         if (++nodes > MAX_NODES) { note(i, 'search limit reached'); return false; }

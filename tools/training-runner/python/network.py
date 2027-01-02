@@ -1,6 +1,8 @@
 """
-Relational message passing on Finity's station graph.
-See src/graph/features.ts.
+Decode exported station graphs and implement PyTorch message passing,
+seat values and action scores.
+Keep widths, relation scales and feature order aligned with
+packages/agents/src/graph/features.ts and the training runner exporter.
 """
 
 import hashlib
@@ -34,6 +36,17 @@ RELATION = (
 
 
 def dataset(prefix, split):
+    """
+    Verify dataset metadata and content before mapping its feature matrix.
+    Args:
+        prefix: File prefix shared by the .bin and .json files.
+        split: Expected pattern partition.
+    Returns:
+        Copy-on-write float32 memory map and manifest.
+    Raises:
+        ValueError: The split, format or binary digest differs
+        from expectations.
+    """
     info = json.loads(Path(prefix + ".json").read_text())
     if info["split"] != split or any(info[k] != v for k, v in FORMAT.items()):
         raise ValueError(f"{prefix} is not a compatible {split} set")
@@ -52,7 +65,18 @@ def dataset(prefix, split):
 
 
 class Batch:
+    """
+    Expose a packed row matrix as network features, action masks and
+    supervision fields.
+    """
     def __init__(self, x):
+        """
+        Unpack metadata, relations, nodes, global context and sampled moves.
+        Args:
+            x: Two-dimensional tensor with WIDTH columns per row.
+        Returns:
+            None.
+        """
         size, actor, winner, remaining, policy, index, count = (
             x[:, :7].T.long()
         )
@@ -90,10 +114,22 @@ class Batch:
 
 class StationNet(nn.Module):
     """
-    A shared per-seat value head and an actor-conditioned legal move head.
+    Share relation-specific graph layers across seats and predict first-place
+    and move logits.
     """
 
     def __init__(self, hidden=8, layers=2, seats=32, policy=24, ablate=False):
+        """
+        Allocate the graph encoder and its value and policy heads.
+        Args:
+            hidden: Station embedding width.
+            layers: Number of message-passing layers.
+            seats: Seat embedding width.
+            policy: Action head hidden width.
+            ablate: Zero out graph features for a diagnostic ablation.
+        Returns:
+            None.
+        """
         super().__init__()
         self.config = {
             "hidden": hidden,
@@ -112,6 +148,14 @@ class StationNet(nn.Module):
         self.policy = nn.Linear(policy, 1, bias=False)
 
     def forward(self, b):
+        """
+        Propagate station messages, pool each seat and score the acting
+        player's candidates.
+        Args:
+            b: Decoded Batch with station features and action endpoints.
+        Returns:
+            Seat logits with inactive entries masked, and raw candidate logits.
+        """
         batch = len(b.size)
         h = self.config["hidden"]
         mask = b.nodes[..., :1]
@@ -156,6 +200,18 @@ class StationNet(nn.Module):
         return values, policy
 
     def save_json(self, path, name):
+        """
+        Serialize inference parameters in the compact browser format with a
+        final newline.
+        Args:
+            path: Checkpoint destination.
+            name: Model identifier to include in the export.
+        Returns:
+            None.
+        Raises:
+            ValueError: Graph-free diagnostic weights cannot be exported for
+            deployment.
+        """
         if self.config["ablate"]:
             raise ValueError(
                 "A graph-free diagnostic model cannot be deployed."
@@ -176,6 +232,15 @@ class StationNet(nn.Module):
 
     @classmethod
     def load_json(cls, path):
+        """
+        Reconstruct a station network from matching model parameters.
+        Args:
+            path: Path to a full JSON checkpoint.
+        Returns:
+            StationNet with loaded weights.
+        Raises:
+            AssertionError: Feature version or relation scales differ.
+        """
         data = json.loads(Path(path).read_text())
         assert (
             data["version"] == FORMAT["version"]

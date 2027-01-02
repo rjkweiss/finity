@@ -1,56 +1,8 @@
 /**
- * Finity — Headless Self-Play Runner
- *
- * Plays many seeded games between two agent configurations and reports how
- * they compare. It drives the real GameOrchestrator, so every game follows the
- * same rules as the browser: legality checking, the no-undo rule, the
- * third-repetition void, the ten-round forced draw, and the move cap.
- *
- * DESIGN
- *
- *   Paired seats. Games come in pairs that share a path pattern, with the two
- *   agents swapping seats between them. Pattern luck and first-move advantage
- *   hit both agents equally and cancel, so fewer games are needed to see a
- *   real difference.
- *
- *   Seeded. One --seed determines every pattern and every agent's random
- *   stream. Time-budgeted search is NOT reproducible, though: how deep
- *   iterative deepening gets depends on CPU speed. For bit-exact replays, fix
- *   the depth and lift the time limit (timeMs=inf).
- *
- *   Graded. Most Finity games do not end in a win, so wins alone say little.
- *   Every non-win is also graded by who finished closer to completing a path.
- *   A sign test reports whether the difference is more than chance.
- *
- *   Resumable and parallel. Results stream to a JSONL file one game at a time.
- *   --shard i/n runs a slice of the games, so several processes can run side
- *   by side; --summarize merges their files afterwards.
- *
- * USAGE
- *
- *   npx tsx tools/selfplay/selfplay.ts \
- *       --a "minimax:timeMs=300,maxDepth=2,label=rings" \
- *       --b "minimax:timeMs=300,maxDepth=2,w.progress=0,label=norings" \
- *       --games 40 --seed 1 --out runs/rings.jsonl
- *
- *   npx tsx tools/selfplay/selfplay.ts --summarize runs/rings.jsonl
- *
- * AGENT SPECS
- *
- *   kind[:key=value,key=value,...]
- *
- *   kinds:  minimax | random | weighted | easy | medium | hard
- *   keys:   label=<name>        name shown in reports (default: the spec)
- *           timeMs=<n|inf>      per-move budget
- *           maxDepth=<n>        minimax depth cap
- *           w.<term>=<x>        plan, progress, safety or control
- *   The command line runs paired two-player matches. The exported buildAgent
- *   also accepts mcts for larger tables with rolloutPlies, iterations,
- *   rootWidening, replyWidening and exploration.
- *
- *   Unknown keys and unknown weight names are errors, not silent no-ops: a
- *   typo in w.progress would otherwise run the wrong experiment quietly.
- *
+ * @file Play paired two-seat matches with swapped colors and shared patterns, optionally recording
+ * games and summarizing JSONL results.
+ * Run from the repository root with npx tsx tools/selfplay/selfplay.ts --help. Results append to
+ * JSONL. Fix work limits when comparing policies across machines.
  */
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -88,9 +40,19 @@ import { GameOrchestrator, type AgentMap } from '../../packages/client/src/orche
 // Randomness
 // =============================================================
 
+/**
+ * Draw the next sampling value.
+ *
+ * @returns A fraction in [0, 1).
+ */
 export type Rng = () => number;
 
-/** Mulberry32: small, fast, seedable. Matches seededRng in ai-common. */
+/**
+ * Start a repeatable stream of random fractions.
+ *
+ * @param seed - Initial generator state.
+ * @returns Random generator advancing on every call.
+ */
 export function mulberry32(seed: number): Rng {
     let a = seed >>> 0;
     return () => {
@@ -102,8 +64,11 @@ export function mulberry32(seed: number): Rng {
 }
 
 /**
- * Derive an independent 32-bit seed from a parent seed and a label, so that
- * pattern, seat A, and seat B each get their own stream from one --seed.
+ * Derive a component seed from the match seed and ordered indices.
+ *
+ * @param parent - Master experiment seed.
+ * @param parts - Numeric identifiers for the pair, component or game.
+ * @returns Mixed unsigned seed.
  */
 export function deriveSeed(parent: number, ...parts: number[]): number {
     let h = parent >>> 0;
@@ -138,6 +103,13 @@ export interface AgentSpec {
 
 const MCTS_OPTIONS = ['rolloutPlies', 'iterations', 'rootWidening', 'replyWidening', 'exploration'] as const;
 
+/**
+ * Parse a player name and optional comma-separated settings.
+ *
+ * @param text - Agent specification from the match command line.
+ * @returns Normalized player type, label and search overrides.
+ * @throws For an unknown player, malformed option or unsupported tuning key.
+ */
 export function parseAgentSpec(text: string): AgentSpec {
     const [kindPart, rest = ''] = text.split(':', 2);
     const kind = kindPart.trim() as AgentKind;
@@ -191,6 +163,16 @@ export function parseAgentSpec(text: string): AgentSpec {
     return spec;
 }
 
+/**
+ * Instantiate a player for a particular game.
+ *
+ * @param spec - Parsed player specification.
+ * @param seat - Color assigned in this game.
+ * @param seed - Random stream seed.
+ * @param playerCount - Number of players on the board.
+ * @returns Configured agent instance.
+ * @throws When a search algorithm is incompatible with the player count.
+ */
 export function buildAgent(
     spec: AgentSpec,
     seat: PlayerColor,
@@ -229,6 +211,12 @@ export type Side = 'A' | 'B';
 export type MoveKind = 'ring' | 'arrow' | 'reverse' | 'remove' | 'blocker' | 'basePost';
 const MOVE_KINDS: MoveKind[] = ['ring', 'arrow', 'reverse', 'remove', 'blocker', 'basePost'];
 
+/**
+ * Group a played action for the move-mix table.
+ *
+ * @param move - Recorded game move.
+ * @returns Piece family, reversal or removal category.
+ */
 export function moveKind(move: MoveAction): MoveKind {
     const add = move.pieceToAdd;
     if (move.type === 'remove' || !add) return 'remove';
@@ -269,13 +257,26 @@ export interface GameRow {
 }
 
 /**
- * movesToWin is exported once the layered planner is in the engine. Without
- * it, grading falls back to longest legal path, and the report says so.
+ * Grade unfinished games with the layered planner when available.
+ *
+ * @param s - Position at the stopping point.
+ * @param c - Seat being evaluated.
+ * @returns Estimated remaining moves for this seat.
  */
 const movesToWin = (engine as unknown as Record<string, unknown>).movesToWin as
     | ((s: FinityGameState, c: PlayerColor) => number)
     | undefined;
 
+
+/**
+ * Compare the two players on a board metric.
+ *
+ * @param metric - Displayed metric name.
+ * @param a - Side A's measurement.
+ * @param b - Side B's measurement.
+ * @param lowerIsBetter - Prefer the smaller value when true.
+ * @returns Metric name, values and leading side or tie.
+ */
 function grade(
     metric: string,
     a: number,
@@ -295,6 +296,15 @@ export interface GameSettings {
     recordsDir?: string;
 }
 
+/**
+ * Play one seeded duel, swapping seat assignments on odd game indices.
+ *
+ * @param a - Side A specification.
+ * @param b - Side B specification.
+ * @param game - Zero-based game index within the match.
+ * @param settings - Seed, repetition limit, move cap and optional recording path.
+ * @returns Promise of a result row with position grades, timing and outcome details.
+ */
 export async function playGame(
     a: AgentSpec,
     b: AgentSpec,
@@ -325,6 +335,13 @@ export async function playGame(
         [seats.A]: buildAgent(a, seats.A, agentSeeds.A, 2),
         [seats.B]: buildAgent(b, seats.B, agentSeeds.B, 2),
     };
+
+    /**
+     * Resolve the color assignment after any seat swap.
+     *
+     * @param c - Player's color this game.
+     * @returns Side A or B.
+     */
     const sideOf = (c: PlayerColor): Side => (c === seats.A ? 'A' : 'B');
 
     const recorder = settings.recordsDir
@@ -438,9 +455,25 @@ export interface MatchOptions extends GameSettings {
     games: number;
     shard?: { index: number; count: number };
     out?: string;
+    /**
+     * Report progress after a game finishes.
+     *
+     * @param row - Completed result row.
+     * @param done - Completed games in this shard.
+     * @param total - Assigned game count for this shard.
+     * @returns No value.
+     */
     onGame?: (row: GameRow, done: number, total: number) => void;
 }
 
+/**
+ * Round up to whole pairs, distribute pairs by shard and append results as games finish.
+ *
+ * @param a - Side A specification.
+ * @param b - Side B specification.
+ * @param opts - Match length, seed, limits, optional outputs, shard and callback.
+ * @returns Promise of the rows played by this shard.
+ */
 export async function runMatch(a: AgentSpec, b: AgentSpec, opts: MatchOptions): Promise<GameRow[]> {
     // Whole pairs only: a lone game would leave one agent with an unmatched seat.
     const games = opts.games + (opts.games % 2);
@@ -468,7 +501,13 @@ export async function runMatch(a: AgentSpec, b: AgentSpec, opts: MatchOptions): 
 // Summary
 // =============================================================
 
-/** Two-sided exact sign test: probability of a split at least this lopsided. */
+/**
+ * Compute a two-sided binomial sign-test tail under equal chances.
+ *
+ * @param wins - Number favoring the first side.
+ * @param losses - Number favoring the other side.
+ * @returns Tail probability, or one when no games were decisive.
+ */
 export function signTest(wins: number, losses: number): number {
     const n = wins + losses;
     if (n === 0) return 1;
@@ -483,7 +522,12 @@ export function signTest(wins: number, losses: number): number {
     return Math.min(1, 2 * tail);
 }
 
-/** Per-game score for A: 1 win or ahead, 0.5 level, 0 behind or loss. */
+/**
+ * Score explicit outcomes first and fall back to the board grade for unfinished games.
+ *
+ * @param row - Game result to score.
+ * @returns One for a win or lead, one half for a tie, otherwise zero.
+ */
 function scoreForA(row: GameRow): number {
     if (row.winner === 'A') return 1;
     if (row.winner === 'B') return 0;
@@ -491,8 +535,21 @@ function scoreForA(row: GameRow): number {
     return row.graded.ahead === 'A' ? 1 : row.graded.ahead === 'B' ? 0 : 0.5;
 }
 
+/**
+ * Format a move category's share of the total.
+ *
+ * @param n - Category count.
+ * @param d - Total moves.
+ * @returns Rounded percentage or a dash for a zero denominator.
+ */
 const pct = (n: number, d: number): string => (d ? `${Math.round((100 * n) / d)}%` : '-');
 
+/**
+ * Group games by matchup and report outcomes, grades, lengths, speed and move mix.
+ *
+ * @param rows - Game rows to aggregate.
+ * @returns Human-readable match report.
+ */
 export function summarize(rows: GameRow[]): string {
     const groups = new Map<string, GameRow[]>();
     for (const r of rows) {
@@ -512,6 +569,12 @@ export function summarize(rows: GameRow[]): string {
         const bWins = list.filter((r) => r.winner === 'B').length;
         const nonWins = list.filter((r) => r.winner === null);
 
+        /**
+         * Compare positions without a winner using one grading method.
+         *
+         * @param key - Primary or alternative grade field.
+         * @returns Counts of A leads, B leads and ties.
+         */
         const tally = (key: 'graded' | 'gradedAlt') => ({
             a: nonWins.filter((r) => r[key].ahead === 'A').length,
             b: nonWins.filter((r) => r[key].ahead === 'B').length,
@@ -529,6 +592,12 @@ export function summarize(rows: GameRow[]): string {
         const lengths = list.map((r) => r.moves);
         const errors = list.filter((r) => r.error);
 
+        /**
+         * Convert a sign-test result to the report's qualitative category.
+         *
+         * @param p - Two-sided p-value.
+         * @returns Short interpretation used in the CLI.
+         */
         const verdict = (p: number): string =>
             p < 0.05 ? 'unlikely to be chance' : p < 0.2 ? 'suggestive, not conclusive' : 'consistent with chance';
         out.push(`\n${matchup}  —  A = ${A}, B = ${B}`);
@@ -557,6 +626,12 @@ export function summarize(rows: GameRow[]): string {
         out.push(`  Length    mean ${Math.round(lengths.reduce((s, x) => s + x, 0) / n)} moves` +
             ` (min ${Math.min(...lengths)}, max ${Math.max(...lengths)})`);
 
+        /**
+         * Average a player's per-game decision times.
+         *
+         * @param side - Side whose timings to read.
+         * @returns Mean milliseconds per move rounded to an integer.
+         */
         const avg = (side: Side) =>
             Math.round(list.reduce((s, r) => s + r.msPerMove[side], 0) / n);
         out.push(`  Speed     A ${avg('A')} ms/move | B ${avg('B')} ms/move\n`);
@@ -577,6 +652,12 @@ export function summarize(rows: GameRow[]): string {
     return out.join('\n');
 }
 
+/**
+ * Parse nonempty JSON lines from saved matches.
+ *
+ * @param files - Paths to JSONL files.
+ * @returns Game rows in file and line order.
+ */
 export function readRows(files: string[]): GameRow[] {
     const rows: GameRow[] = [];
     for (const f of files) {
@@ -605,10 +686,24 @@ interface Cli {
     summarize: string[];
 }
 
+/**
+ * Read match settings or summary inputs.
+ *
+ * @param argv - Arguments after the script name.
+ * @returns Parsed CLI settings with defaults.
+ * @throws For an unknown flag, missing value or malformed shard.
+ */
 function parseCli(argv: string[]): Cli {
     const cli: Cli = { games: 20, seed: 1, maxMoves: 300, repetition: 3, summarize: [] };
     for (let i = 0; i < argv.length; i++) {
         const flag = argv[i];
+
+        /**
+         * Consume the current flag's argument.
+         *
+         * @returns Next argument string.
+         * @throws If no value follows the flag.
+         */
         const next = (): string => {
             const v = argv[++i];
             if (v === undefined) throw new Error(`${flag} needs a value`);
@@ -661,6 +756,12 @@ Spec:  kind[:key=value,...]
   kinds  minimax | random | weighted | easy | medium | hard
   keys   label, and for minimax only, timeMs, maxDepth, w.plan, w.progress, w.safety, w.control`;
 
+
+/**
+ * Run requested duels or summarize earlier matches.
+ *
+ * @returns Promise resolving after writing the report.
+ */
 async function main(): Promise<void> {
     const cli = parseCli(process.argv.slice(2));
 
@@ -686,6 +787,14 @@ async function main(): Promise<void> {
         recordsDir: cli.records,
         shard: cli.shard,
         out: cli.out,
+        /**
+         * Print one progress line to standard error.
+         *
+         * @param r - Result of the latest game.
+         * @param done - Games finished by this worker.
+         * @param total - Games assigned to this worker.
+         * @returns No value.
+         */
         onGame: (r, done, total) => {
             const secs = Math.round(r.durationMs / 1000);
             const who = r.winner ? `${r.winner} wins` : `${r.graded.ahead === 'level' ? 'level' : r.graded.ahead + ' ahead'}`;

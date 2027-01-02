@@ -1,3 +1,8 @@
+/**
+ * @file Search two-player positions by iterative deepening, alpha–beta pruning and selective
+ * tactical extensions.
+ */
+
 import { SearchAgent, type AgentOptions } from './search/agent';
 import { legalMoves, STATION_SLOTS, type FinityGameState, type MoveAction } from '@finity/engine';
 import {
@@ -14,10 +19,22 @@ export type MinimaxOptions = Pick<SearchOptions,
 export class MinimaxAgent extends SearchAgent {
     readonly description = 'Two-player minimax with iterative deepening and verified tactical finishes.';
 
+    /**
+     * Configure a reusable duel player.
+     *
+     * @param options - Minimax limits, search options and display overrides.
+     */
     constructor(private readonly options: AgentOptions<MinimaxOptions> = {}) {
         super(options.id ?? 'ai-minimax', options.label ?? 'Minimax');
     }
 
+    /**
+     * Run the configured duel search for one turn.
+     *
+     * @param state - Current game position.
+     * @param signal - Optional signal for cancelling this search or operation.
+     * @returns Minimax result containing the selected action.
+     */
     protected search(state: FinityGameState, signal: AbortSignal) {
         return minimax(state, { ...this.options, signal });
     }
@@ -33,9 +50,11 @@ interface Branch {
 }
 
 /**
- * A two-entry opening book. Contest the same three-station region instead
- * of letting the first player build an uncontested cluster a move ahead.
- * Use the inside channel nearest S. Both entries have to be engine-legal.
+ * Look up a legal book reply to an opening arrow from N.
+ *
+ * @param s - Position immediately after the first move.
+ * @param choices - Ordered legal replies.
+ * @returns Matching contest from S, or undefined outside the two book cases.
  */
 function contestedOpening(s: FinityGameState, choices: Choice[]) {
     if (s.config.boardSize !== 2 || s.turnIndex !== 1 || s.moveHistory.length !== 1) return;
@@ -52,7 +71,15 @@ function contestedOpening(s: FinityGameState, choices: Choice[]) {
     });
 }
 
-/** Minimax from a fixed seat with iterative deepening and alpha-beta pruning. */
+/**
+ * Search from the active player's perspective and retain a legal fallback on budget exhaustion.
+ *
+ * @param state - Playing two-seat position.
+ * @param options - Depth, width, work, time and tactical settings.
+ * @param guide - Optional move-ordering, value and loss-rescue guidance.
+ * @returns Recommended move, estimated score, line, alternatives and search statistics.
+ * @throws If the board is not a duel or the position or limits are invalid.
+ */
 export function minimax(state: FinityGameState, options: MinimaxOptions = {}, guide?: SearchGuide): SearchResult {
     if (state.config.playerColors.length !== 2 || state.config.boardSize !== 2) {
         throw new RangeError('Minimax requires two seats on the two-player board');
@@ -74,11 +101,24 @@ export function minimax(state: FinityGameState, options: MinimaxOptions = {}, gu
     const branches = new WeakMap<Node, Branch>();
     let rescue: { move: MoveAction; score: number; proof: NonNullable<SearchResult['rescue']> } | undefined;
 
+    /**
+     * Blend the root seat's handcrafted evaluation with any supplied guide.
+     *
+     * @param e - Evaluation at the search frontier.
+     * @returns Estimated advantage from the root player's perspective.
+     */
     function estimate(e: ReturnType<typeof clock.evaluate>) {
         const base = advantage(e, seat);
         return guide ? guide.advantage(e, seat, base) : base;
     }
 
+    /**
+     * Score a completed duel, preferring earlier wins and discouraging repetition by its initiator.
+     *
+     * @param s - Settled position.
+     * @param ply - Half-moves from the root.
+     * @returns Depth-adjusted win or loss value, repetition penalty or zero for a draw.
+     */
     function terminal(s: FinityGameState, ply: number): number {
         if (s.winners.length) return s.winners[0] === hero ? MATE - ply : ply - MATE;
         if (s.endReason === 'repetition') {
@@ -90,11 +130,16 @@ export function minimax(state: FinityGameState, options: MinimaxOptions = {}, gu
     }
 
     /**
-     * Principal variation search. The first move gets the normal window.
-     * A later move need only show that it can beat the incumbent. The
-     * evaluator uses floats, so never round or assume integer score steps.
-     * Test every potential improvement in the original window unless the
-     * narrow result already proves a cutoff.
+     * Try a narrow principal-variation window and widen it if the score could improve.
+     *
+     * @param child - Child search node.
+     * @param depth - Remaining search depth in half-moves.
+     * @param alpha - Lower score bound.
+     * @param beta - Upper score bound.
+     * @param ply - Distance from the root in half-moves.
+     * @param extra - Remaining tactical extensions.
+     * @param maximize - Whether the parent seeks the highest score.
+     * @returns Child score or a bound sufficient for a cutoff.
      */
     function probe(child: Node, depth: number, alpha: number, beta: number,
         ply: number, extra: number, maximize: boolean) {
@@ -109,6 +154,17 @@ export function minimax(state: FinityGameState, options: MinimaxOptions = {}, gu
         return search(child, depth, alpha, beta, ply, extra);
     }
 
+    /**
+     * Evaluate a branch with alpha–beta pruning, tactical extensions and optional depth reductions.
+     *
+     * @param node - Position and lazy child cache.
+     * @param depth - Remaining ordinary search depth.
+     * @param alpha - Lower score bound.
+     * @param beta - Upper score bound.
+     * @param ply - Half-moves from the root.
+     * @param extra - Remaining extension budget.
+     * @returns Score or cutoff bound from the root player's perspective.
+     */
     function search(node: Node, depth: number, alpha: number, beta: number, ply: number, extra: number): number {
         clock.count();
         const s = node.state;

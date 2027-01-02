@@ -1,11 +1,5 @@
 """
-Finity RL - check that PyTorch sees MPS and runs the operations
-the learner uses.
-
-    python tools/rl/python/check_device.py
-
-Needs Python 3.10 or later (stable PyTorch 2.11.0 requires it) on
-macOS 14 or later.
+Check Apple MPS support for the PyTorch operations used by the learner.
 """
 from __future__ import annotations
 
@@ -58,6 +52,13 @@ checks = {
 
 
 def _train_step(device):
+    """
+    Run one Adam update with gradient clipping on the shared probe input.
+    Args:
+        device: Torch device matching the probe input.
+    Returns:
+        Loss tensor from the forward pass.
+    """
     net = torch.nn.Linear(431, 8).to(device)
     opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=1e-5)
     loss = net(x).pow(2).mean()

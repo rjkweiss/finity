@@ -1,15 +1,6 @@
 /**
- * Finity Game Engine — Path Analyzer
- *
- * Pure functions for generating, filtering, and analyzing paths
- * through the arrow network. Paths are sequences of station names
- * following the game's path pattern (the 8-cone b/w sequence).
- *
- * A "full path" is 9 stations long: base post → 8 arrow steps → center.
- * Intermediate stations can be visited multiple times if the player
- * has enough rings there. The center station can only be the final
- * destination, never passed through.
- *
+ * @file Enumerate pattern-matching paths, test ring support and cache reachability, lengths and
+ * vulnerable stations.
  */
 
 import type {
@@ -33,6 +24,13 @@ const WORDS = 3; // 72 slots -> 3 x 32-bit words
 type SlotSet = Uint32Array;
 const EMPTY_SET: SlotSet = new Uint32Array(WORDS);
 
+/**
+ * Add a bridge to a path's slot bitset.
+ *
+ * @param base - Slot bits accumulated so far.
+ * @param slotId - Traversed bridge slot.
+ * @returns A copy with the requested bit set.
+ */
 const setWith = (base: SlotSet, slotId: number): SlotSet => {
     const out = new Uint32Array(base);
     out[slotId >>> 5] |= 1 << (slotId & 31);
@@ -40,11 +38,23 @@ const setWith = (base: SlotSet, slotId: number): SlotSet => {
     return out;
 };
 
-/** In-place intersection: a &= b */
+/**
+ * Keep only slots shared by two paths.
+ *
+ * @param a - Bitset modified in place.
+ * @param b - Read-only mask for the other path.
+ * @returns No value.
+ */
 const intersectInto = (a: SlotSet, b: SlotSet): void => {
     for (let i = 0; i < WORDS; i++) a[i] &= b[i];
 };
 
+/**
+ * Check all words of a slot bitset.
+ *
+ * @param a - Path or intersection mask.
+ * @returns True if no slot remains set.
+ */
 const isEmptySet = (a: SlotSet): boolean => {
     for (let i = 0; i < WORDS; i++) if (a[i] !== 0) return false;
 
@@ -83,10 +93,12 @@ interface CacheEntry {
 const CACHE = new WeakMap<FinityGameState, Map<string, CacheEntry>>();
 
 /**
- * During mutation `next.zobristHash` still holds the pre-move value,
- * so anything cached mid-flight is stamped with the OLD hash;
- * applyMove refreshes zobristHash as its final act,
- * so every stale entry misses on the next read and is rebuilt.
+ * Look up a color and origin, rebuilding when the stored position hash differs.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @param from - Resolved starting station, or null for a missing base.
+ * @returns Cached bundle with its stamp and optional exposure count.
  */
 const cacheEntry = (
     state: FinityGameState,
@@ -112,8 +124,11 @@ const cacheEntry = (
     return entry;
 };
 
-/** Drop every cache bundle for one state object ->
- * called at end of applyMove, after  ZobristHash refresh
+/**
+ * Discard all path summaries for one state object.
+ *
+ * @param state - State whose board or hash has changed.
+ * @returns No value.
  */
 export const invalidatePathCache = (state: FinityGameState): void => {
     CACHE.delete(state);
@@ -123,8 +138,12 @@ export const invalidatePathCache = (state: FinityGameState): void => {
 // Core enumeration
 // =============================================================
 /**
- * Full path analysis for `color`, starting from `fromStation` or the player's base post.
- * Cached per state object.
+ * Collect pattern-matching prefixes and their supported subset.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @param fromStation - Optional origin. Defaults to the player's base.
+ * @returns Cached path bundle with reachable stations, lengths and finish flags.
  */
 export const analyzePaths = (
     state: FinityGameState,
@@ -135,6 +154,11 @@ export const analyzePaths = (
     return cacheEntry(state, color, start).bundle;
 };
 
+/**
+ * Represent a missing or inactive starting station.
+ *
+ * @returns Fresh empty path lists and zeroed summaries.
+ */
 const emptyBundle = (): PathBundle => {
     return {
         all: [],
@@ -147,6 +171,14 @@ const emptyBundle = (): PathBundle => {
     };
 };
 
+/**
+ * Expand prefixes one pattern step at a time and check intermediate visit counts.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @param start - Resolved origin, or null if the base is absent.
+ * @returns All raw and supported paths with their reach and finish statistics.
+ */
 const buildBundle = (
     state: FinityGameState,
     color: PlayerColor,
@@ -213,7 +245,7 @@ const buildBundle = (
         if (path.stations.length === FULL_PATH_LENGTH && path.stations[path.stations.length - 1] === 'C') {
             hasFull = true;
 
-            // track distinct stations per paths for simultaneous completion tiebreak ranks on
+            // Count distinct stations on each path for ties between simultaneous finishes.
             if (pathDistinct > fullDistinct) fullDistinct = pathDistinct;
         }
     }
@@ -221,7 +253,12 @@ const buildBundle = (
     return { all, legal, reachable, longest, hasFull, fullDistinct, bestDistinct };
 };
 
-/** station|arrowColor -> outgoing arrows */
+/**
+ * Index placed arrows for path expansion.
+ *
+ * @param state - Current game position.
+ * @returns Lists keyed by origin station and required arrow color.
+ */
 const buildOutIndex = (state: FinityGameState): Map<string, ArrowState[]> => {
     const index = new Map<string, ArrowState[]>();
     for (const slot of state.board.slots) {
@@ -237,11 +274,13 @@ const buildOutIndex = (state: FinityGameState): Map<string, ArrowState[]> => {
 };
 
 /**
- * A path is ring-supported when every INTERMEDIATE station carries at least as
- * many of the player's rings as the number of times the path visits it. The
- * first station (base post) and the final station are exempt.
+ * Test support for each intermediate visit, including repeated stations.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @param path - Station sequence including the exempt start and end.
+ * @returns True if each intermediate station has enough of the player's rings.
  */
-
 const hasEnoughRings = (state: FinityGameState, color: PlayerColor, path: StationName[]): boolean => {
     if (path.length < 3) return true;
 
@@ -266,7 +305,11 @@ const hasEnoughRings = (state: FinityGameState, color: PlayerColor, path: Statio
 // =============================================================
 
 /**
- * Find the station where a player's base post is located.
+ * Find the station holding a player's base post.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns Station name, or null if the player has no base.
  */
 export const basePostStation = (
     state: FinityGameState,
@@ -282,8 +325,12 @@ export const basePostStation = (
 };
 
 /**
- * Get all stations reachable by legal paths from the player's base post
- * (or from a specified starting station).
+ * Collect stations appearing on supported prefixes.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @param fromStation - Optional origin. Defaults to the player's base.
+ * @returns Cached set including the active origin. Treat the set as read-only.
  */
 export const reachableStations = (
     state: FinityGameState,
@@ -294,8 +341,11 @@ export const reachableStations = (
 }
 
 /**
- * Check if a player has a complete winning path
- * (9 stations, ending at center).
+ * Check for a supported eight-crossing route to the center.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns True if at least one such path exists.
  */
 export const hasFullPath = (
     state: FinityGameState,
@@ -305,8 +355,11 @@ export const hasFullPath = (
 }
 
 /**
- * Distinct stations covered by the player's best legal full path, or 0 if they have none.
- * Used only to rank players who complete on the same turn
+ * Score complete paths for the simultaneous-finish tiebreak.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns Maximum distinct stations on one winning path, or zero.
  */
 export const fullPathStationCount = (
     state: FinityGameState,
@@ -316,9 +369,11 @@ export const fullPathStationCount = (
 };
 
 /**
- * Distinct stations covered by the player's best legal path of ANY length.
- * This is the forced-draw tiebreak measure (Q7): in a forced draw nobody holds a
- * full path, so fullPathStationCount would be zero for everyone.
+ * Compare station coverage across all supported path lengths.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns Maximum distinct stations on a single supported path, or zero.
  */
 export const bestPathStationCount = (
     state: FinityGameState,
@@ -328,8 +383,12 @@ export const bestPathStationCount = (
 }
 
 /**
- * Get all legal paths from the player's base post (or a specified station).
- * Legal paths follow the path pattern AND have enough rings on intermediate stations.
+ * List pattern-matching prefixes with enough rings for intermediate visits.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @param fromStation - Optional origin. Defaults to the player's base.
+ * @returns Station sequences from the shared cache, including the trivial start when active.
  */
 export const legalPaths = (
     state: FinityGameState,
@@ -339,6 +398,14 @@ export const legalPaths = (
     return analyzePaths(state, color, fromStation).legal.map((p) => p.stations);
 }
 
+/**
+ * List pattern-matching prefixes before the ring check.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @param fromStation - Optional origin. Defaults to the player's base.
+ * @returns Station sequences, including unsupported paths.
+ */
 export const rawPaths = (
     state: FinityGameState,
     color: PlayerColor,
@@ -348,8 +415,11 @@ export const rawPaths = (
 };
 
 /**
- * Get the length of the longest legal path from the player's base post.
- * This is a key evaluation metric for AI agents.
+ * Measure the longest supported prefix in stations.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns Station count including the start, or zero when no start is available.
  */
 export const longestLegalPathLength = (
     state: FinityGameState,
@@ -359,7 +429,11 @@ export const longestLegalPathLength = (
 }
 
 /**
- * Count reachable stations from the player's base post.
+ * Count the distinct stations reached by supported paths.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns Size of the reachable set, including an active origin.
  */
 export const reachableStationCount = (
     state: FinityGameState,
@@ -369,7 +443,11 @@ export const reachableStationCount = (
 }
 
 /**
- * Longest legal path measured in Bridge crossings. Used by anti-kingmaker check
+ * Measure progress for the multiplayer restriction.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns Maximum supported arrow crossings, with a floor of zero.
  */
 export const longestPathCrossings = (
     state: FinityGameState,
@@ -383,6 +461,13 @@ export const longestPathCrossings = (
 // Orphan exposure — replaces the clone-per-arrow probe loop
 // =============================================================
 
+/**
+ * Intersect the bridge sets of all supported routes to each eligible ring station.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose support paths to inspect.
+ * @returns Count of reachable non-base, non-center ring stations with a common cut arrow.
+ */
 export const orphanExposure = (
     state: FinityGameState,
     color: PlayerColor

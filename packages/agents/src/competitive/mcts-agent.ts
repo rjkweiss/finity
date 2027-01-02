@@ -1,3 +1,7 @@
+/**
+ * @file Adapt the experimental multiplayer search for direct turns in a worker or Node.
+*/
+
 import { currentPlayer, type FinityGameState, type MoveAction, type PlayerColor } from '@finity/engine';
 import { MoveAbortedError, type MoveContext, type PlayerAgent } from '../interface';
 import { mcts, type CompetitiveMctsOptions } from './mcts';
@@ -11,8 +15,22 @@ export class CompetitiveMctsAgent implements PlayerAgent {
     readonly author = 'Finity';
     readonly description = 'Three- and four-player Monte Carlo tree search with a separate score for each seat.';
 
+    /**
+     * Set multiplayer search limits and a sampling seed.
+     *
+     * @param options - Search settings, defaulting to 1,200 ms and seed 42 when omitted.
+     */
     constructor(private readonly options: Omit<CompetitiveMctsOptions, 'signal'> = { timeMs: 1200, seed: 42 }) { }
 
+    /**
+     * Check board size and seat before searching synchronously.
+     *
+     * @param color - Active color requesting a move.
+     * @param state - Current game position.
+     * @param ctx - Zero-based move index and abort signal supplied by the orchestrator.
+     * @returns Promise of the recommended action.
+     * @throws Rejects a mismatched table, wrong seat or cancelled request.
+     */
     async move(color: PlayerColor, state: FinityGameState, ctx: MoveContext): Promise<MoveAction> {
         const { signal } = ctx;
         if (signal.aborted) throw new MoveAbortedError(signal.reason);

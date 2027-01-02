@@ -1,3 +1,5 @@
+/** @file Collect package, client and tool suites into one Vitest workspace. */
+
 import { defineWorkspace } from 'vitest/config';
 
 export default defineWorkspace([

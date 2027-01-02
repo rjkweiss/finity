@@ -1,15 +1,7 @@
-// packages/agents/src/interface.ts
-//
-// STEP 1 — The single contract every player type implements, plus the
-// cancellation semantics that MUST be pinned before any agent is written.
-//
-// This SUPERSEDES the design-doc signature `move(color, state): Promise<MoveAction>`.
-// The added third argument (MoveContext) is the whole point of step 1: every agent
-// — human, scripted, minimax, MCTS, remote, ML — shares this signature, so the
-// cancellation channel has to exist from the first agent or it's a painful retrofit.
-//
-// See PHASE2-NOTES.md "MISS #1" — any previously-ported agent (e.g. ai-random)
-// must be updated to this signature.
+/**
+ * @file Define the player lifecycle, per-turn context and error types used across agents and the
+ * orchestrator.
+ */
 
 import type {
     FinityGameState,
@@ -28,18 +20,12 @@ export type AgentType =
     | 'ai-ml'
     | 'scripted';
 
-/**
- * Context handed to an agent for a single `move()` call.
- *
- * Why an object instead of a bare `signal` argument: it lets us add per-turn
- * fields later (deadline, moveIndex, difficulty hint) WITHOUT changing every
- * agent's signature again — which is the exact retrofit pain we are avoiding here.
- */
+/** Move index and cancellation channel for one request. */
 export interface MoveContext {
     /** Aborts when the orchestrator no longer wants this move (timeout, resign,
      *  new game, undo). Agents that hold pending work MUST listen and clean up. */
     readonly signal: AbortSignal;
-    /** Sequential index of the turn being requested. Convenience for logging. */
+    /** Zero-based move index before the requested action. */
     readonly moveIndex: number;
 }
 
@@ -51,21 +37,51 @@ export interface PlayerAgent {
     readonly type: AgentType;
 
     /**
-     * Resolve with a *legal* MoveAction for `color`, or reject.
-     * `state` is an immutable clone owned by the agent — mutating it is harmless
-     * to the orchestrator but pointless.
-     * MUST reject with MoveAbortedError (or stop work) when `ctx.signal` aborts.
+     * Choose a legal action for the requested turn and honor cancellation.
+     *
+     * @param color - Color assigned to this agent.
+     * @param state - Current position to treat as read-only.
+     * @param ctx - Zero-based move index and abort signal supplied by the orchestrator.
+     * @returns Promise of one engine move or a rejection if the turn cannot complete.
      */
     move(color: PlayerColor, state: FinityGameState, ctx: MoveContext): Promise<MoveAction>;
 
+    /**
+     * Initialize per-game state before play.
+     *
+     * @param config - Board size and ordered seats for the new game.
+     * @returns No value.
+     */
     onGameStart?(config: GameConfig): void;
+
+    /**
+     * Release or record per-game information after play.
+     *
+     * @param result - Final outcome, ranking information and terminal position.
+     * @returns No value.
+     */
     onGameEnd?(result: GameResult): void;
+
+    /**
+     * Observe an action by another player.
+     *
+     * @param move - Applied action, actor, index and timestamp.
+     * @returns No value.
+     */
     onOpponentMove?(move: RecordedMove): void;
+
+    /**
+     * Release pending work, listeners and resources owned by the agent.
+     *
+     * @returns No value.
+     */
     dispose?(): void;
 }
 
-/** Reason objects carried on AbortSignal.reason so listeners can tell apart
- *  "the human pressed resign" from "the AI ran out of time". */
+/**
+ * Reason objects carried on AbortSignal.reason so listeners can tell apart
+ *  "the human pressed resign" from "the AI ran out of time".
+ */
 export type AbortReason =
     | { kind: 'timeout' }
     | { kind: 'resign'; color: PlayerColor }
@@ -75,6 +91,12 @@ export type AbortReason =
 
 export class MoveAbortedError extends Error {
     readonly reason: AbortReason | undefined;
+
+    /**
+     * Identify cancellation separately from illegal play and timeout.
+     *
+     * @param reason - Optional cause propagated by the orchestrator.
+     */
     constructor(reason?: AbortReason) {
         super(`Move aborted${reason ? `: ${reason.kind}` : ''}`);
         this.name = 'MoveAbortedError';
@@ -83,6 +105,12 @@ export class MoveAbortedError extends Error {
 }
 
 export class MoveTimeoutError extends Error {
+
+    /**
+     * Describe a turn that exceeded its allotted time.
+     *
+     * @param timeoutMs - Expired time allowance in milliseconds.
+     */
     constructor(public readonly timeoutMs: number) {
         super(`Agent exceeded move timeout of ${timeoutMs}ms`);
         this.name = 'MoveTimeoutError';
@@ -90,6 +118,14 @@ export class MoveTimeoutError extends Error {
 }
 
 export class IllegalMoveError extends Error {
+
+    /**
+     * Describe an invalid action for the requested seat.
+     *
+     * @param color - Actor whose move failed validation.
+     * @param move - Submitted action.
+     * @param validationReason - Optional engine or orchestrator explanation.
+     */
     constructor(
         public readonly color: PlayerColor,
         public readonly move: MoveAction,

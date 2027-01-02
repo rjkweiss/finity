@@ -1,10 +1,8 @@
 /**
- * FinityCanvas — p5.js board rendering.
- * Ported from FinityCanvas.js with react-p5.
- *
- * Reads from the new engine's FinityGameState + LayoutData.
- * Now also draws legal-target highlights for the local human's turn.
+ * @file Connect the React board to p5, loading sprites and converting pointer events to the
+ * renderer's coordinates.
  */
+
 import { useEffect } from 'react';
 import Sketch from 'react-p5';
 import type p5 from 'p5';
@@ -27,19 +25,54 @@ interface FinityCanvasProps {
   movePreview?: GamePiece | null;
   /** Legal targets to highlight for the player on the clock. */
   highlightTargets?: BoardTarget[];
+  /**
+   * Handle a press on the board.
+   *
+   * @param x - Horizontal position in board pixels.
+   * @param y - Vertical position in board pixels.
+   * @returns No value.
+   */
   onCanvasClick?: (x: number, y: number) => void;
+  /**
+   * Handle movement over the board.
+   *
+   * @param x - Horizontal position in board pixels.
+   * @param y - Vertical position in board pixels.
+   * @returns No value.
+   */
   onCanvasMouseMove?: (x: number, y: number) => void;
   moveMarks?: readonly MoveMark[];
 }
 
-let imgs: Partial<GameImages> = {};
+const imgs: Partial<GameImages> = {};
 let displayHandler: DisplayHandler | null = null;
 let p5Setup = false;
 
 // p5 canvas event handlers are registered ONCE in setup()
+/**
+ * Forward the latest click callback to p5.
+ *
+ * @param x - Horizontal position in board pixels.
+ * @param y - Vertical position in board pixels.
+ * @returns No value.
+ */
 let clickHandlerRef: ((x: number, y: number) => void) | null = null;
+
+/**
+ * Forward the latest pointer movement callback to p5.
+ *
+ * @param x - Horizontal position in board pixels.
+ * @param y - Vertical position in board pixels.
+ * @returns No value.
+ */
 let moveHandlerRef: ((x: number, y: number) => void) | null = null;
 
+/**
+ * Maintain the p5 drawing surface and current React input callbacks.
+ *
+ * @param props - Position, layout, previews, highlights, pointer callbacks and optional move marks.
+ * @returns Sketch component with preload, setup and draw handlers.
+ */
 const FinityCanvas = ({
   gameState,
   layout,
@@ -62,10 +95,23 @@ const FinityCanvas = ({
   clickHandlerRef = onCanvasClick ?? null;
   moveHandlerRef = onCanvasMouseMove ?? null;
 
-  const preload = (p: any) => {
+  /**
+   * Queue all board and piece images for p5 setup.
+   *
+   * @param p - Sketch loading the image assets.
+   * @returns No value.
+   */
+  const preload = (p: p5) => {
+    /**
+     * Store one decoded sprite in the shared image table.
+     *
+     * @param path - Public PNG path.
+     * @param key - Renderer image key.
+     * @returns No value.
+     */
     const load = (path: string, key: keyof GameImages) => {
-      p.loadImage(path, (img: any) => {
-        (imgs as any)[key] = img;
+      p.loadImage(path, (img: p5.Image) => {
+        imgs[key] = img;
       });
     };
 
@@ -91,7 +137,14 @@ const FinityCanvas = ({
     load('img/arrow_white_preview.png', 'aw_prev');
   };
 
-  const setup = (p: any, canvasParentRef: Element) => {
+  /**
+   * Create the canvas once, configure the renderer and bind current input handlers.
+   *
+   * @param p - p5 drawing instance.
+   * @param canvasParentRef - Host element for the canvas.
+   * @returns No value.
+   */
+  const setup = (p: p5, canvasParentRef: Element) => {
     if (!p5Setup) {
       p5Setup = true;
 
@@ -107,8 +160,15 @@ const FinityCanvas = ({
       // orchestrator, so binding once is safe.
 
       // When no scaling is in effect, the ratio is exactly 1, so this is a no-op
+      /**
+       * Correct for CSS scaling when the displayed bounds are known.
+       *
+       * @param mx - Reported horizontal pointer position.
+       * @param my - Reported vertical pointer position.
+       * @returns Horizontal and vertical coordinates in board pixels.
+       */
       const toCanvasCoords = (mx: number, my: number): [number, number] => {
-        const rect = (cnv as any).elt?.getBoundingClientRect?.();
+        const rect = cnv.elt?.getBoundingClientRect?.();
         if (!rect || rect.width === 0 || rect.height === 0) return [mx, my];
         return [mx * (PIXEL_WIDTH / rect.width), my * (PIXEL_HEIGHT / rect.height)];
       };
@@ -125,7 +185,12 @@ const FinityCanvas = ({
     }
   };
 
-  const draw = (_p: any) => {
+  /**
+   * Render the current board, pending move and active highlights once per frame.
+   *
+   * @returns No value.
+   */
+  const draw = () => {
     if (displayHandler) {
       displayHandler.display(gameState, layout, movePreview, highlightTargets, moveMarks);
     }

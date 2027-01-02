@@ -1,3 +1,8 @@
+/**
+ * @file Search three- and four-player positions with per-seat utilities, seeded rollouts and
+ * optional tactical verification.
+ */
+
 import { seededRng } from './ai-common';
 import { SearchAgent, type AgentOptions } from './search/agent';
 import { applyMove, possibleMoves, START_STATIONS, type StationName } from '@finity/engine';
@@ -21,10 +26,22 @@ export type MctsResult = SearchResult<'mcts'>;
 export class MCTSAgent extends SearchAgent {
     readonly description = 'Three- and four-player Monte Carlo tree search with one utility per seat.';
 
+    /**
+     * Set table-search limits and player identity.
+     *
+     * @param options - MCTS budget, sampling and display overrides.
+     */
     constructor(private readonly options: AgentOptions<MctsOptions> = {}) {
         super(options.id ?? 'ai-mcts', options.label ?? 'MCTS');
     }
 
+    /**
+     * Run the configured multiplayer search for one turn.
+     *
+     * @param state - Current game position.
+     * @param signal - Optional signal for cancelling this search or operation.
+     * @returns Tree-search result with a selected action and diagnostics.
+     */
     protected search(state: FinityGameState, signal: AbortSignal) {
         return mcts(state, { ...this.options, signal });
     }
@@ -49,10 +66,22 @@ interface Edge {
     child: Tree;
 }
 
+/**
+ * Create an unvisited tree node with one zero total per player.
+ *
+ * @param node - Search node containing the position and shared budget.
+ * @returns Empty expansion state for the supplied position.
+ */
 function leaf(node: Node): Tree {
     return { node, visits: 0, totals: node.state.config.playerColors.map(() => 0), edges: [], cursor: 0 };
 }
 
+/**
+ * Cache a verified winning move when possible, otherwise order the legal alternatives.
+ *
+ * @param t - Tree node whose choice cache may be populated.
+ * @returns The node's priority-ordered choices.
+ */
 function actions(t: Tree): Choice[] {
     if (t.choices) return t.choices;
     const e = t.node.eval;
@@ -68,7 +97,14 @@ function actions(t: Tree): Choice[] {
     return t.choices = clock.guide?.order(e, choices, state.moveHistory.length - clock.root.moveHistory.length) ?? choices;
 }
 
-/** Each decision node optimizes the utility of the seat actually on move. */
+/**
+ * Choose an expanded child using the actor's utility and a prior-weighted exploration bonus.
+ *
+ * @param t - Visited node with explored children.
+ * @param exploration - Scale of the exploration bonus.
+ * @param firstDecided - Whether first place has been decided, reducing exploration.
+ * @returns Edge with the largest selection score.
+ */
 function select(t: Tree, exploration: number, firstDecided: boolean): Edge {
     const actor = t.node.state.turnIndex;
     const mass = t.edges.reduce((v, edge) => v + edge.prior, 0);
@@ -86,7 +122,15 @@ function select(t: Tree, exploration: number, firstDecided: boolean): Edge {
     return selected;
 }
 
-/** Sample among plausible moves. A verified win is always played. */
+/**
+ * Roll forward among high-priority actions and check for a win at the horizon.
+ *
+ * @param t - Starting leaf.
+ * @param plies - Maximum sampled half-moves before the final check.
+ * @param rng - Seeded source of fractions in [0, 1).
+ * @param done - Predicate that ends simulation at a settled or already scored position.
+ * @returns Utility vector indexed by the original seats.
+ */
 function simulate(t: Tree, plies: number, rng: () => number, done: (s: FinityGameState) => boolean) {
     const clock = t.node.clock;
     let node = t.node;
@@ -116,9 +160,10 @@ function simulate(t: Tree, plies: number, rng: () => number, done: (s: FinityGam
 }
 
 /**
- * Re-evaluate a small set of the next player's replies from that seat's
- * perspective. Do this once per expanded root action, before the first
- * rollout. Deeper nodes keep the less expensive tactical move ordering.
+ * Reorder up to ten replies by their value to the next player and demote the tail.
+ *
+ * @param t - Root child whose cached choices to update.
+ * @returns No value.
  */
 function scoreReplies(t: Tree) {
     const choices = actions(t);
@@ -136,7 +181,13 @@ function scoreReplies(t: Tree) {
     t.choices = head.concat(choices.slice(head.length).map(c => ({ ...c, priority: floor })));
 }
 
-/** A small prior adjustment for repeated repairs and base shuttling. */
+/**
+ * Discourage recent base shuttles and repeated repairs.
+ *
+ * @param s - Position with the actor's move history.
+ * @param m - Proposed action to compare with recent turns.
+ * @returns Nonnegative deduction from the move prior.
+ */
 function retryCost(s: FinityGameState, m: MoveAction) {
     const add = m.pieceToAdd;
     if (!add) return 0;
@@ -159,10 +210,12 @@ function retryCost(s: FinityGameState, m: MoveAction) {
 }
 
 /**
- * On the four-player board N and S are initially unclaimed. Each connects
- * two starting posts, two outer stations and C. A secure stack here leaves
- * several exits and a new start when we want to build on our former base.
- * This is a prior only. The simulations can reject the proposal.
+ * Bias early four-player play toward secure stacks and contested approaches.
+ *
+ * @param e - Evaluation of the current position.
+ * @param move - Candidate opening action.
+ * @param reply - Response to a contested hub, defaulting to a cut.
+ * @returns Opening priority bonus, zero outside the applicable patterns.
  */
 export function stationPreference(e: Evaluation, move: MoveAction,
     reply: SearchOptions['contestedReply'] = DEFAULT_CONTESTED_REPLY): number {
@@ -203,8 +256,12 @@ export function stationPreference(e: Evaluation, move: MoveAction,
     return 0;
 }
 
-/** Disrupt a three-way race for separate stacks. This only changes the prior
- * on the second move, after the first player aims at an inner station.
+/**
+ * Recognize an early three-player race for independent stacks.
+ *
+ * @param s - Board after the opening action.
+ * @param move - Proposed second-seat move.
+ * @returns Bonus for the eligible NE-to-SE answer, otherwise zero.
  */
 export function secondSeatPreference(s: FinityGameState, move: MoveAction): number {
     if (s.config.boardSize !== 3 || s.turnIndex !== 1 || s.moveHistory.length !== 1 ||
@@ -217,9 +274,12 @@ export function secondSeatPreference(s: FinityGameState, move: MoveAction): numb
         a.color === s.pathPattern[0] ? 4 : 0;
 }
 
-/** The first player paired their approach, cut ours and built a small ring.
- * After repairing the cut we have paired access too. Contest the stack again.
- * Test the board itself so other move orders and human openings remain legal.
+/**
+ * Find a chance to contest a four-player hub again after paired approaches.
+ *
+ * @param e - Evaluation of the current position.
+ * @param choices - Legal choices to search for the reply.
+ * @returns Matching medium-ring choice, or undefined if unavailable.
  */
 function pairedResponse(e: Evaluation, choices: Choice[]) {
     const { state: s, present, controller } = e.position;
@@ -239,9 +299,13 @@ function pairedResponse(e: Evaluation, choices: Choice[]) {
 }
 
 /**
- * Score a small set of full child positions before simulation. The same move
- * can improve a route for every seat, or hand a base to another player.
- * Keep the tail for progressive widening even when its current score is low.
+ * Rescore a shortlist, check immediate concessions and retain a fallback for widening.
+ *
+ * @param t - Root whose choices and checks are updated.
+ * @param choices - Initial ordered root actions.
+ * @param danger - Whether to screen for immediate loss or repetition.
+ * @param options - Opening and void-avoidance settings.
+ * @returns No value.
  */
 function prepareRoot(t: Tree, choices: Choice[], danger: boolean, options: SearchOptions) {
     const { clock, state } = t.node;
@@ -273,6 +337,13 @@ function prepareRoot(t: Tree, choices: Choice[], danger: boolean, options: Searc
         } else {
             const seats = child.eval.seats;
             const opponents = seats.filter((a, j) => j !== self && !a.player.finished);
+
+            /**
+             * Score one seat using the guide when available.
+             *
+             * @param a - Seat assessment from the child evaluation.
+             * @returns Estimated race strength in this child position.
+             */
             const strength = (a: typeof seats[number]) => {
                 const base = raceStrength(child.eval, a);
                 return clock.guide ? clock.guide.strength(child.eval, seats.indexOf(a), base) : base;
@@ -321,10 +392,11 @@ function prepareRoot(t: Tree, choices: Choice[], danger: boolean, options: Searc
 }
 
 /**
- * A player beyond the next seat might already have a complete route except
- * for one move. Check supply, access and kingmaker restrictions on this board.
- * This is a warning only. Another player must act before that seat gets to
- * play, so the exact no-undo restriction and final position are still unknown.
+ * Flag potential finishers beyond the next player without proving a forcing line.
+ *
+ * @param e - Evaluation of the current position.
+ * @param self - Root player's zero-based seat index.
+ * @returns Colors with a plausible finishing action before checking intervening moves.
  */
 export function laterThreats(e: Evaluation, self: number) {
     const { state } = e.position;
@@ -333,6 +405,15 @@ export function laterThreats(e: Evaluation, self: number) {
         .map(a => a.player.color);
 }
 
+/**
+ * Run multiplayer tree search with progressive widening and optional defense checks.
+ *
+ * @param state - Playing three- or four-seat position.
+ * @param options - Limits, rollout depth, seed, widening and safety settings.
+ * @param guide - Optional evaluation and move-ordering guide.
+ * @returns Recommended legal move, principal line, alternatives and work counters.
+ * @throws If board size, seat count, search limits or the starting position are invalid.
+ */
 export function mcts(state: FinityGameState, options: MctsOptions = {}, guide?: SearchGuide): MctsResult {
     const n = state.config.playerColors.length;
     if ((n !== 3 && n !== 4) || state.config.boardSize !== n) throw new RangeError('MCTS requires a matching three- or four-player board');
@@ -351,10 +432,24 @@ export function mcts(state: FinityGameState, options: MctsOptions = {}, guide?: 
     const { result } = clock;
     result.stats.rootMovesVisited = 0;
     result.stats.rootMovesRevisited = 0;
+
+    /**
+     * Stop the rollout after the root player finishes or the game settles.
+     *
+     * @param s - Current simulated position.
+     * @returns True when no further simulated action is needed.
+     */
     const done = (s: FinityGameState) => settled(s) || s.winners.includes(hero);
     let root: Tree | undefined;
     const remaining = n - state.winners.length - state.defaulted.length;
     const verify = options.verifyDefense && !options.coverThreats && remaining >= 3;
+
+    /**
+     * Look for a later-seat threat after an explored move.
+     *
+     * @param edge - Root edge leading to the position to check.
+     * @returns Threatening color if detected, otherwise undefined.
+     */
     function warned(edge: Edge) {
         const child = edge.child.node;
         if (settled(child.state) || child.state.winners.length !== state.winners.length) return;
@@ -432,6 +527,12 @@ export function mcts(state: FinityGameState, options: MctsOptions = {}, guide?: 
         if (error !== STOP) throw error;
     }
 
+    /**
+     * Rank explored actions by visits and then by total payoff to the actor.
+     *
+     * @param t - Decision node whose actor breaks ties.
+     * @returns A sorted list of visited edges.
+     */
     function ranked(t: Tree) {
         const i = t.node.state.turnIndex;
         return t.edges.filter(x => x.child.visits > 0)
@@ -477,8 +578,16 @@ export function mcts(state: FinityGameState, options: MctsOptions = {}, guide?: 
             }
         }
         if (options.coverThreats && !root.unavoidable && remaining >= 3 && leaders.length > 1) {
+
+            /**
+             * List possible later-seat finishers after a proposed root action.
+             *
+             * @param edge - Explored candidate edge.
+             * @returns Threatening colors or an empty array for a settled position.
+             */
             const exposed = (edge: Edge) => settled(edge.child.node.state)
                 ? [] : laterThreats(edge.child.node.eval, actor);
+
             const threats = exposed(leaders[0]);
             if (threats.length) {
                 const i = leaders.findIndex((edge, j) => j > 0 && !exposed(edge).length);

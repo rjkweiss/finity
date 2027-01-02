@@ -1,3 +1,8 @@
+/**
+ * @file Reconstruct selected historical two-player games using only legal actions and reject
+ * incompatible histories.
+ */
+
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { applyMove, createGame, currentPlayer, legalMoves } from '@finity/engine';
@@ -15,6 +20,13 @@ export interface Replay {
     winner?: PlayerColor;
 }
 
+/**
+ * Compare a logged instruction with a legal action using the fields present in the archive.
+ *
+ * @param action - Parsed log action.
+ * @param m - Legal engine move.
+ * @returns True when the action could explain the entry.
+ */
 function matches(action: ParsedAction, m: MoveAction): boolean {
     const a = m.pieceToAdd;
     const r = m.pieceToRemove;
@@ -32,8 +44,12 @@ function matches(action: ParsedAction, m: MoveAction): boolean {
     }
 }
 
-// BGA gives only the blocker's destination. Find one legal source assignment
-// consistent with the entire game. Never feed a guessed or illegal move to search.
+/**
+ * Replay matched duels involving the audit's designated player.
+ *
+ * @param only - Optional game ID filter.
+ * @returns Accepted histories and rejected games with failure locations.
+ */
 export function readGames(only?: string) {
     const patterns = parsePathPatterns(readFileSync(data + 'path_patterns.txt', 'utf8'));
     const accepted: Replay[] = [];
@@ -51,6 +67,14 @@ export function readGames(only?: string) {
         const turns: Replay['turns'] = [];
         let farthest = 0;
         let reason = '';
+
+        /**
+         * Backtrack through matching legal moves and check any declared winner.
+         *
+         * @param state - Board at this point in the reconstruction.
+         * @param ply - Next zero-based action index.
+         * @returns Final state on success, or undefined if the prefix fails.
+         */
         const replay = (state: FinityGameState, ply: number): FinityGameState | undefined => {
             const event = game.moves[ply];
             if (ply >= farthest) {

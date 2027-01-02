@@ -1,11 +1,7 @@
-// PlayerAgent that proxies move() to a dedicated Web Worker running the built-in
-// search agents. The orchestrator cannot tell the difference — same interface,
-// same abort semantics — but the main thread never blocks during search.
-//
-// Cancellation: on ctx.signal abort we TERMINATE the worker (the only true mid-
-// search cancel; see search.worker.ts) and lazily spawn a fresh one on the next
-// move. This matches the orchestrator's "orphan the misbehaving promise / the real
-// sandbox would terminate its worker" contract in callWithAbort.
+/**
+ * @file Run built-in decisions off the UI thread and terminate the worker on cancellation so
+ * computation actually stops.
+ */
 
 import type { FinityGameState, MoveAction, PlayerColor } from '@finity/engine';
 import {
@@ -25,7 +21,11 @@ export interface WorkerSearchAgentOptions {
     label?: string;
 }
 
-// The inspector gets its own instance. Its messages cannot alter an active game.
+/**
+ * Start an independent module worker for play or inspection.
+ *
+ * @returns Fresh worker awaiting its first request.
+ */
 export function createSearchWorker() {
     return new Worker(new URL('../workers/search.worker.ts', import.meta.url), { type: 'module' });
 }
@@ -44,6 +44,11 @@ export class WorkerSearchAgent implements PlayerAgent {
     private worker: Worker | null = null;
     private nextRequestId = 1;
 
+    /**
+     * Configure a search seat and defer worker creation until the first move.
+     *
+     * @param opts - Difficulty, table size and optional seed and identity.
+     */
     constructor(opts: WorkerSearchAgentOptions) {
         this.difficulty = opts.difficulty;
         this.playerCount = opts.playerCount;
@@ -52,6 +57,14 @@ export class WorkerSearchAgent implements PlayerAgent {
         this.label = opts.label ?? { easy: 'Easy AI', medium: 'Medium AI', hard: 'Hard AI' }[opts.difficulty];
     }
 
+    /**
+     * Request one decision and ignore replies for other requests.
+     *
+     * @param color - Seat scheduled to act.
+     * @param state - Position copied to the worker.
+     * @param ctx - Zero-based move index and abort signal supplied by the orchestrator.
+     * @returns Promise of the chosen action, rejected on abort, worker error or search failure.
+     */
     move(color: PlayerColor, state: FinityGameState, ctx: MoveContext): Promise<MoveAction> {
         if (ctx.signal.aborted) {
             return Promise.reject(new MoveAbortedError(ctx.signal.reason as AbortReason | undefined));
@@ -60,11 +73,24 @@ export class WorkerSearchAgent implements PlayerAgent {
         const requestId = this.nextRequestId++;
 
         return new Promise<MoveAction>((resolve, reject) => {
+
+            /**
+             * Detach this request's worker and abort listeners.
+             *
+             * @returns No value.
+             */
             const cleanup = () => {
                 worker.removeEventListener('message', onMessage);
                 worker.removeEventListener('error', onError);
                 ctx.signal.removeEventListener('abort', onAbort);
             };
+
+            /**
+             * Resolve or reject the pending decision on a matching response.
+             *
+             * @param e - Message carrying a typed worker response.
+             * @returns No value.
+             */
             const onMessage = (e: MessageEvent<WorkerResponse>) => {
                 const msg = e.data;
                 if (msg.kind === 'ready' || msg.kind === 'inspection' || msg.requestId !== requestId) return;
@@ -72,11 +98,24 @@ export class WorkerSearchAgent implements PlayerAgent {
                 if (msg.kind === 'result') resolve(msg.move);
                 else reject(new Error(`search worker: ${msg.message}`));
             };
+
+            /**
+             * Stop a failed worker and reject its current request.
+             *
+             * @param e - Worker error with diagnostic text.
+             * @returns No value.
+             */
             const onError = (e: ErrorEvent) => {
                 cleanup();
                 this.terminate();
                 reject(new Error(`search worker crashed: ${e.message}`));
             };
+
+            /**
+             * Terminate ongoing search and reject with the turn's cancellation reason.
+             *
+             * @returns No value.
+             */
             const onAbort = () => {
                 cleanup();
                 this.terminate(); // fresh worker spawns lazily on the next move
@@ -92,10 +131,20 @@ export class WorkerSearchAgent implements PlayerAgent {
         });
     }
 
+    /**
+     * Release the worker owned by this player.
+     *
+     * @returns No value.
+     */
     dispose(): void {
         this.terminate();
     }
 
+    /**
+     * Initialize the search worker once per worker lifetime.
+     *
+     * @returns Existing worker or a replacement configured with the same seed and difficulty
+     */
     private ensureWorker(): Worker {
         if (this.worker) return this.worker;
         const worker = createSearchWorker();
@@ -110,6 +159,11 @@ export class WorkerSearchAgent implements PlayerAgent {
         return worker;
     }
 
+    /**
+     * Stop the worker and clear its reference to allow a fresh start.
+     *
+     * @returns No value.
+     */
     private terminate(): void {
         this.worker?.terminate();
         this.worker = null;

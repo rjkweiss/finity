@@ -1,13 +1,32 @@
+/**
+ * @file Suggest a return arrow or base transfer between neighboring inner stations for selected
+ * four-player turns.
+ */
+
 import { applyMove, type MoveAction, type StationName } from '@finity/engine';
 import type { Evaluation } from '../search/evaluate';
 import { canFinish, type Choice } from '../search/policy';
 import { describe, type Holdings } from '../search/position';
 import { kind, popcount, station } from '../search/routes';
 const INNER = 0b1111110; // N, NE, SE, S, SW, NW occupy bits 1 through 6.
+
+/**
+ * Test neighboring inner station bits, including the wraparound pair.
+ *
+ * @param bits - Station bit mask.
+ * @returns True for a mask containing any adjacent inner stations.
+ */
 function adjacent(bits: number) {
     const inner = bits & INNER;
     return !!(inner & (inner << 1)) || (inner & 0b1000010) === 0b1000010;
 }
+
+/**
+ * Count rings at the six inner stations across all three sizes.
+ *
+ * @param seat - Player holdings to inspect.
+ * @returns Total number of inner rings.
+ */
 function innerCount(seat: Holdings) {
     return popcount(seat.r1 & INNER) + popcount(seat.r2 & INNER) + popcount(seat.r3 & INNER);
 }
@@ -20,9 +39,11 @@ interface Bridge {
     score: number;
 }
 /**
- * A first-color arrow pointing BACK to our ring could support that ring from a
- * new post. Look only at adjacent inner stations. The engine determines which
- * actions are legal and which rings fall. This returns at most one suggestion.
+ * Try legal actions around a contested inner station and reject suggestions that lose local support.
+ *
+ * @param e - Evaluation of the current position.
+ * @param choices - Legal root choices to consider.
+ * @returns Best surviving proposal with its tactical purpose, or undefined.
  */
 export function returningBridge(e: Evaluation, choices: Choice[]): Bridge | undefined {
     const { state: s, controller, present } = e.position;
@@ -32,7 +53,22 @@ export function returningBridge(e: Evaluation, choices: Choice[]): Bridge | unde
     const me = e.seats[p].player;
     if (adjacent(me.control & me.r1)) return;
     const first = s.pathPattern[0], board = s.board.stations;
+
+    /**
+     * Find the first occupied ring opening.
+     *
+     * @param i - Inner station number.
+     * @returns Owner of that ring, or undefined for an empty stack.
+     */
     const lowest = (i: number) => board[station(i)].rings.find(Boolean)?.color;
+
+    /**
+     * Look up a legal action adding a first-pattern-color arrow.
+     *
+     * @param from - Arrow origin.
+     * @param to - Arrow destination.
+     * @returns First matching move, or undefined.
+     */
     const arrow = (from: StationName, to: StationName) => choices.find(({ move }) => {
         const a = move.pieceToAdd;
         return a?.type === 'arrow' && a.color === first && a.fromStation === from && a.toStation === to;
@@ -49,8 +85,15 @@ export function returningBridge(e: Evaluation, choices: Choice[]): Bridge | unde
             if (controller[h] !== me.color || lowest(h) !== me.color) continue;
             const home = station(h);
             const back = present[kind(target, home, first)], out = present[kind(home, target, first)];
-            // Only the relative ordering of these suggestions uses this score. It
-            // never replaces the tree's action value or the graph's win estimate.
+
+            /**
+             * Simulate a possible transfer and retain it if it improves the current suggestion.
+             *
+             * @param move - Proposed legal action, if available.
+             * @param idea - Tactical step being considered.
+             * @param priority - Initial score before ring gains and losses.
+             * @returns No value.
+             */
             const offer = (move: MoveAction | undefined, idea: Step, priority: number) => {
                 if (!move) return;
                 const after = describe(applyMove(s, move)), self = after.players[p];

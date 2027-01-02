@@ -1,8 +1,6 @@
 /**
- * Finity Game Engine — Public API
- *
- * This is the only entry point for consumers of the engine.
- * All types and functions are re-exported from here.
+ * @file Expose the engine's rules, move generators, board types and analysis helpers through
+ * @finity/engine.
  */
 
 // Types

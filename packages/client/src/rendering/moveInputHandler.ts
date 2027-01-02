@@ -1,13 +1,7 @@
-// Turns board interactions into legal MoveActions and hands the finished
-// move to the LocalHumanAgent. It NEVER calls applyMove or mutates state; it only
-// produces move intents drawn from possibleMoves().
-//
-// Two things are deliberately injected/isolated because they depend on details this
-// module shouldn't own:
-//   - getLegalMoves: defaults to possibleMoves() but is injectable for unit tests.
-//   - primaryTarget / moveCategory / disambig: extract a "what did you click" target
-//     and secondary options FROM a MoveAction. These MUST be reconciled with the real
-//     possibleMoves() output shapes.
+/**
+ * @file Translate human clicks into legal engine moves through targeting, blocker carrying, arrow
+ * aiming and option selection.
+ */
 
 import {
     legalMoves,
@@ -53,12 +47,28 @@ export type InputPhase =
     }
 
 export interface MoveInputHandlerOptions {
-    /** Called with a completed move. Bind to LocalHumanAgent.submitMove. Returns whether
-     *  the orchestrator accepted it (i.e. a human turn was actually awaiting). */
+    /**
+     * Offer the completed action to the waiting player.
+     *
+     * @param move - Fully specified engine move.
+     * @returns True if the player accepted it.
+     */
     submit: (move: MoveAction) => boolean;
-    /** Defaults to the engine's legalMoves; injectable for tests. */
+
+    /**
+     * Generate the available moves for a seat.
+     *
+     * @param state - Current game position.
+     * @param color - Player requesting input.
+     * @returns Legal actions used to build click targets.
+     */
     getLegalMoves?: (state: FinityGameState, color: PlayerColor) => MoveAction[];
-    /** Notified whenever the phase or available targets change, so the UI can redraw. */
+
+    /**
+     * Notify the UI when the selection or targets change.
+     *
+     * @returns No value.
+     */
     onChange?: () => void;
 }
 
@@ -69,17 +79,48 @@ export class MoveInputHandler {
     private arrowColorFilter: ArrowColor | null = null;
     private phase: InputPhase = { phase: 'selecting' };
 
+    /**
+     * Deliver a completed selection to the configured recipient.
+     *
+     * @param move - Legal action matching the chosen target.
+     * @returns True if the recipient accepted the move.
+     */
     private readonly submit: (move: MoveAction) => boolean;
+
+    /**
+     * Resolve the actions offered for this turn.
+     *
+     * @param state - Current game position.
+     * @param color - Seat whose choices to enumerate.
+     * @returns Legal list from the engine or the injected provider.
+     */
     private readonly getLegalMoves: (state: FinityGameState, color: PlayerColor) => MoveAction[];
+
+    /**
+     * Ask the UI to refresh input highlights and hints.
+     *
+     * @returns No value.
+     */
     private readonly onChange?: () => void;
 
+    /**
+     * Configure action submission, move generation and change notifications.
+     *
+     * @param opts - Submit callback, optional legal move provider and redraw callback.
+     */
     constructor(opts: MoveInputHandlerOptions) {
         this.submit = opts.submit;
         this.getLegalMoves = opts.getLegalMoves ?? legalMoves;
         this.onChange = opts.onChange;
     }
 
-    /** Call at the start of each local-human turn (and whenever state changes). */
+    /**
+     * Reload legal actions and clear any prior selection and filters.
+     *
+     * @param state - Current human turn's state.
+     * @param color - Active human player.
+     * @returns No value.
+     */
     refresh(state: FinityGameState, color: PlayerColor): void {
         this.state = state;
         this.legal = this.getLegalMoves(state, color);
@@ -89,7 +130,11 @@ export class MoveInputHandler {
         this.onChange?.();
     }
 
-    /** Clear selection input (no active turn). */
+    /**
+     * Discard the current turn, its legal actions and all filters.
+     *
+     * @returns No value.
+     */
     clear(): void {
         this.state = null;
         this.legal = [];
@@ -99,11 +144,22 @@ export class MoveInputHandler {
         this.onChange?.();
     }
 
+    /**
+     * Read the current selection step.
+     *
+     * @returns Phase with any pending aim, carried blocker or options.
+     */
     getPhase(): InputPhase {
         return this.phase;
     }
 
-    /** Optional move-type pre-filter (mirrors the old HumanControlPanel dropdown). */
+    /**
+     * Narrow the available actions and return to target selection.
+     *
+     * @param cat - Move family, or null for all actions.
+     * @param opts - Optional color restriction for new arrows.
+     * @returns No value.
+     */
     setCategoryFilter(cat: MoveCategory | null, opts?: { arrowColor?: ArrowColor | null }): void {
         this.categoryFilter = cat;
         this.arrowColorFilter = opts?.arrowColor ?? null;
@@ -111,14 +167,29 @@ export class MoveInputHandler {
         this.onChange?.();
     }
 
+    /**
+     * Read the active move family.
+     *
+     * @returns Selected category or null.
+     */
     getCategoryFilter(): MoveCategory | null {
         return this.categoryFilter;
     }
 
+    /**
+     * Read the placement color restriction.
+     *
+     * @returns Selected arrow color or null.
+     */
     getArrowColorFilter(): ArrowColor | null {
         return this.arrowColorFilter;
     }
 
+    /**
+     * Filter this turn's actions by category and any arrow color.
+     *
+     * @returns Matching actions in engine order.
+     */
     private filteredLegal(): MoveAction[] {
         if (!this.categoryFilter) return this.legal;
         return this.legal.filter((m) => {
@@ -131,7 +202,11 @@ export class MoveInputHandler {
         });
     }
 
-    /** Targets the player may click right now — used to highlight the board. */
+    /**
+     * Resolve targets for selection, carrying or aiming.
+     *
+     * @returns Distinct selectable targets, including the origin when a blocker can be put back.
+     */
     selectableTargets(): BoardTarget[] {
         const phase = this.phase;
         if (phase.phase === 'carrying') {
@@ -143,6 +218,13 @@ export class MoveInputHandler {
 
         const seen = new Set<string>();
         const out: BoardTarget[] = [];
+
+        /**
+         * Append a target only on its first appearance.
+         *
+         * @param t - Station or slot to include.
+         * @returns No value.
+         */
         const add = (t: BoardTarget) => {
             const k = targetKey(t);
             if (!seen.has(k)) {
@@ -162,10 +244,11 @@ export class MoveInputHandler {
     }
 
     /**
-     * The player clicked a resolved board target. Outcomes:
-     *  - no legal move there  -> ignored (returns false)
-     *  - exactly one          -> submitted immediately
-     *  - several              -> enter disambiguation; UI shows options
+     * Process a click by submitting an action or entering a multi-step selection.
+     *
+     * @param target - Resolved station or slot under the pointer.
+     * @returns True on an accepted action or handled selection, false for an invalid or rejected
+     *   click.
      */
     selectTarget(target: BoardTarget): boolean {
         if (!this.state) return false;
@@ -203,7 +286,7 @@ export class MoveInputHandler {
 
         if (candidates.length === 0) return false;
 
-        // arrow placements are. aimed with the pointer instead of chosen from direction buttons
+        // Use the pointer to resolve ambiguous arrow directions.
         const arrows = candidates.filter(isArrowPlacement);
         if (arrows.length > 0 && target.kind === 'slot' && (arrows.length > 1 || candidates.length > 1)) {
             const first = arrows[0].pieceToAdd as { fromStation: StationName; toStation: StationName };
@@ -243,7 +326,11 @@ export class MoveInputHandler {
 
     // --------------------- Carrying a blocker -----------------------------------------
 
-    /** slots holding one of the current player's blockers that has somewhere to go */
+    /**
+     * Find blockers with at least one allowed destination.
+     *
+     * @returns Distinct origin slot IDs under the current filters.
+     */
     private pickUpSlots(): number[] {
         const out = new Set<number>();
         for (const m of this.filteredLegal()) {
@@ -253,6 +340,13 @@ export class MoveInputHandler {
         return [...out];
     }
 
+    /**
+     * Look up a permitted blocker relocation.
+     *
+     * @param from - Occupied origin slot ID.
+     * @param to - Proposed destination slot ID.
+     * @returns First matching move, or undefined.
+     */
     private blockerMove(from: number, to: number): MoveAction | undefined {
         return this.filteredLegal().find(
             (m) => isBlockerMove(m) && m.pieceToRemove!.slotId === from
@@ -260,7 +354,12 @@ export class MoveInputHandler {
         );
     }
 
-    /** Pointer moved while carrying: the ghost sits on this target if it is a destination. */
+    /**
+     * Move the carried preview only onto permitted destinations.
+     *
+     * @param target - Hovered target, or null when leaving the board.
+     * @returns No value.
+     */
     hoverTarget(target: BoardTarget | null): void {
         const phase = this.phase;
         if (phase.phase !== 'carrying') return;
@@ -274,7 +373,12 @@ export class MoveInputHandler {
 
     // ---- aiming an arrow ------------------------------------------------------
 
-    /** Point the arrow toward one of the slot's two stations (the one nearer the pointer). */
+    /**
+     * Set the pending arrow's endpoint when it belongs to this slot.
+     *
+     * @param station - Station closer to the pointer.
+     * @returns No value.
+     */
     aimToward(station: StationName): void {
         const phase = this.phase;
         if (phase.phase !== 'aiming' || phase.toward === station) return;
@@ -283,13 +387,23 @@ export class MoveInputHandler {
         this.onChange?.();
     }
 
-    /** Colours available for the aimed arrow at this slot. */
+    /**
+     * Collect allowed placement colors at the selected slot.
+     *
+     * @returns Available colors, or an empty list outside aiming.
+     */
     aimColors(): ArrowColor[] {
         const phase = this.phase;
         if (phase.phase !== 'aiming') return [];
         return [...new Set(phase.arrows.map((m) => (m.pieceToAdd as { color: ArrowColor }).color))];
     }
 
+    /**
+     * Switch to a permitted arrow color without changing slots.
+     *
+     * @param color - Desired placement color.
+     * @returns No value.
+     */
     setAimColor(color: ArrowColor): void {
         const phase = this.phase;
         if (phase.phase !== 'aiming' || phase.color === color) return;
@@ -298,7 +412,11 @@ export class MoveInputHandler {
         this.onChange?.();
     }
 
-    /** The arrow placement currently aimed, or null if the pointer has not picked a side. */
+    /**
+     * Match color and direction, accepting a sole direction without pointer input.
+     *
+     * @returns Resolved arrow action or null for an incomplete or unavailable aim.
+     */
     aimedMove(): MoveAction | null {
         const phase = this.phase;
         if (phase.phase !== 'aiming') return null;
@@ -310,13 +428,22 @@ export class MoveInputHandler {
         return ofColor.length === 1 ? ofColor[0] : null;
     }
 
-    /** Place the aimed arrow. */
+    /**
+     * Attempt to submit the currently aimed arrow.
+     *
+     * @returns True when the completed arrow is accepted.
+     */
     confirmAim(): boolean {
         const move = this.aimedMove();
         return move ? this.commit(move) : false;
     }
 
-    /** Resolve one of the non-arrow options offered while aiming. */
+    /**
+     * Submit a non-placement alternative offered while aiming.
+     *
+     * @param optionId - Option ID from the current aiming phase.
+     * @returns True if the named alternative is accepted.
+     */
     selectAimOption(optionId: string): boolean {
         const phase = this.phase;
         if (phase.phase !== 'aiming') return false;
@@ -326,7 +453,11 @@ export class MoveInputHandler {
 
     // ---- ghost preview --------------------------------------------------------
 
-    /** The piece to draw as a ghost: a carried blocker on its hover slot, or the aimed arrow. */
+    /**
+     * Resolve the provisional piece for the drawing layer.
+     *
+     * @returns Carried blocker or aimed arrow, or null without a preview.
+     */
     preview(): GamePiece | null {
         const phase = this.phase;
         if (phase.phase === 'carrying' && phase.hover !== null) {
@@ -339,7 +470,12 @@ export class MoveInputHandler {
         return null;
     }
 
-    /** Resolve a disambiguation choice. */
+    /**
+     * Choose a move from an ambiguous target's menu.
+     *
+     * @param optionId - Option ID from the current disambiguation phase.
+     * @returns True when the identified move is accepted.
+     */
     selectOption(optionId: string): boolean {
         if (this.phase.phase !== 'disambiguating') return false;
         const opt = this.phase.options.find((o) => o.id === optionId);
@@ -347,12 +483,22 @@ export class MoveInputHandler {
         return this.commit(opt.move);
     }
 
-    /** Abandon an in-progress multi-step selection, back to target selection. */
+    /**
+     * Abandon the current multi-step interaction and restore target selection.
+     *
+     * @returns No value.
+     */
     cancelSelection(): void {
         this.phase = { phase: 'selecting' };
         this.onChange?.();
     }
 
+    /**
+     * Submit an action and reset selection even if submission is declined.
+     *
+     * @param move - Resolved legal action.
+     * @returns Whether submission succeeded.
+     */
     private commit(move: MoveAction): boolean {
         const accepted = this.submit(move);
         // Whether or not the orchestrator accepted it, this selection is done.
@@ -372,11 +518,15 @@ export class MoveInputHandler {
 //   arrow reverse  replace, pieceToRemove arrow + pieceToAdd arrow{slotId} (same slot)
 //   arrow remove   remove, pieceToRemove arrow
 //   blocker remove remove, pieceToRemove blocker
-// Discriminate on the PIECE type, not move.type, because three distinct moves all use
-// move.type === 'replace'. QUIRK A/B still affect WHICH of these appear in the legal
-// set (center-ring placement; no-undo arrow removal) — resolve with Tony (PHASE2-NOTES #7).
+// Use the piece type to distinguish relocation, movement and reversal.
 // ============================================================================
 
+/**
+ * Identify the station or slot most useful for displaying an action.
+ *
+ * @param move - Engine move to label or mark.
+ * @returns Placement destination, removal source or null for an unlocated move.
+ */
 export function primaryTarget(move: MoveAction): BoardTarget | null {
     const add = move.pieceToAdd;
     const remove = move.pieceToRemove;
@@ -392,6 +542,12 @@ export function primaryTarget(move: MoveAction): BoardTarget | null {
     return null;
 }
 
+/**
+ * Classify actions for the player menu and turn log.
+ *
+ * @param move - Engine action to classify.
+ * @returns UI category with separate arrow placement and reversal values.
+ */
 export function moveCategory(move: MoveAction): MoveCategory {
     const add = move.pieceToAdd;
     const remove = move.pieceToRemove;
@@ -404,6 +560,12 @@ export function moveCategory(move: MoveAction): MoveCategory {
     return 'other';
 }
 
+/**
+ * Distinguish actions sharing one target by direction, color or origin.
+ *
+ * @param move - Candidate action to describe.
+ * @returns Text for a single option.
+ */
 function disambigLabel(move: MoveAction): string {
     const add = move.pieceToAdd;
     if (add?.type === 'arrow') {
@@ -420,14 +582,32 @@ function disambigLabel(move: MoveAction): string {
     return moveCategory(move);
 }
 
+/**
+ * Combine target kind and identity for deduplication.
+ *
+ * @param t - Board target to index.
+ * @returns Station or slot key.
+ */
 function targetKey(t: BoardTarget): string {
     return t.kind === 'station' ? `station:${t.station}` : `slot:${t.slotId}`;
 }
 
+/**
+ * Check for a blocker at both ends of an action.
+ *
+ * @param m - Candidate action.
+ * @returns True for a blocker relocation.
+ */
 function isBlockerMove(m: MoveAction): boolean {
     return m.pieceToAdd?.type === 'blocker' && m.pieceToRemove?.type === 'blocker';
 }
 
+/**
+ * Distinguish a new arrow from a reversal.
+ *
+ * @param m - Candidate action.
+ * @returns True for a placement adding an arrow.
+ */
 function isArrowPlacement(m: MoveAction): boolean {
     return m.type === 'place' && m.pieceToAdd?.type === 'arrow';
 }

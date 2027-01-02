@@ -1,11 +1,6 @@
 /**
- * Finity Game Engine — Type Definitions
- *
- * All types are plain JSON-serializable objects.
- * No classes, no prototypes, no circular references.
- * This enables: structuredClone for AI search, JSON.stringify for
- * game records/network, and cross-realm transfer via postMessage.
- *
+ * @file Define Finity's board, action, state, result and record types and narrow piece variants by
+ * their type tag.
 */
 
 // =============================================================
@@ -128,18 +123,42 @@ export type GamePiece = ArrowState | RingState | BlockerState | BasePostMove;
 // Type Guards
 // =============================================================
 
+/**
+ * Identify a directed bridge.
+ *
+ * @param piece - Game piece to inspect.
+ * @returns True for an arrow, narrowing the piece to ArrowState.
+ */
 export function isArrow(piece: GamePiece): piece is ArrowState {
     return piece.type === 'arrow';
 }
 
+/**
+ * Identify a sized ring.
+ *
+ * @param piece - Game piece to inspect.
+ * @returns True for a ring, narrowing the piece to RingState.
+ */
 export function isRing(piece: GamePiece): piece is RingState {
     return piece.type === 'ring';
 }
 
+/**
+ * Identify a piece occupying a blocked channel.
+ *
+ * @param piece - Game piece to inspect.
+ * @returns True for a blocker, narrowing the piece to BlockerState.
+ */
 export function isBlocker(piece: GamePiece): piece is BlockerState {
     return piece.type === 'blocker';
 }
 
+/**
+ * Identify a base relocation.
+ *
+ * @param piece - Game piece to inspect.
+ * @returns True for a base post move, narrowing the piece to BasePostMove.
+ */
 export function isBasePost(piece: GamePiece): piece is BasePostMove {
     return piece.type === 'basePost';
 }

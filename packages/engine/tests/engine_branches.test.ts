@@ -13,14 +13,10 @@ import {
 } from '../src/engine';
 import type {
     FinityGameState,
-    GameConfig,
     MoveAction,
-    ArrowState,
     StationName,
     PlayerColor,
-    RingState,
 } from '../src/types';
-import { STATION_SLOTS } from '../src/topology';
 
 // =============================================================
 // Fixtures
@@ -476,7 +472,7 @@ describe('applyMove — blocker move (replace)', () => {
         const game = make4PlayerGame();
         // Find cyan's first blocker
         const blockerSlot = game.board.slots.find(
-            s => s.contains?.type === 'blocker' && (s.contains as any).color === 'cyan'
+            s => s.contains?.type === 'blocker' && s.contains.color === 'cyan'
         );
         expect(blockerSlot).toBeDefined();
         const oldSlotId = blockerSlot!.id;

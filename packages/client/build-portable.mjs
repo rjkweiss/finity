@@ -1,7 +1,6 @@
 /**
- * Optional single-file distribution of the normal client, its assets and a local worker.
- * Run from the repository root with node packages/client/build-portable.mjs [output.html].
- * The ordinary Vite build and deployed client keep their normal asset URLs and caching.
+ * @file Build an optional standalone HTML client with inlined images, styles and a local search
+ * worker. Run node packages/client/build-portable.mjs [output.html] from the repository root.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -25,6 +24,13 @@ const css = result.output.filter(f => f.fileName.endsWith('.css')).map(f => f.so
 assert(chunks.length === 1 && worker && css, 'Expected one application script, a search worker and CSS');
 
 const assets = {};
+
+/**
+ * Read and cache a public PNG for the portable bundle.
+ *
+ * @param path - Image path relative to the client's public directory.
+ * @returns A base64 image data URL.
+ */
 function image(path) {
     return assets[path] ??= 'data:image/png;base64,' + readFileSync(join(root, 'public', path)).toString('base64');
 }

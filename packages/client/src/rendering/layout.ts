@@ -1,16 +1,9 @@
 /**
- * Board Layout — pixel positions for rendering.
- * Ported from board_setup.js station_positions() and set_up_slots().
- * Pure function of board size and canvas dimensions.
- *
- * Computes:
- *   - Station pixel positions
- *   - Slot midpoints (where arrows/blockers are drawn)
- *   - Slot to_points (arrow tip positions)
- *   - Slot rise/run (for rotation)
+  * @file Compute scaled station centers and slot geometry shared by board rendering and pointer
+ * selection.
  */
 
-import type { StationName, Channel } from '@finity/engine';
+import type { StationName } from '@finity/engine';
 import { STATION_SLOTS, STATIONS_BY_PLAYER_COUNT } from '@finity/engine';
 
 export interface SlotLayout {
@@ -34,24 +27,153 @@ export interface LayoutData {
 }
 
 const ALL_STATION_POSITIONS: Record<StationName, (cx: number, cy: number, near: number, far: number, vsm: number) => [number, number]> = {
+  /**
+   * Position the center station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @returns Unscaled station coordinates.
+   */
   C:   (cx, cy) => [cx, cy],
+  /**
+   * Position the northwest station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   NW:  (cx, cy, near, _, vsm) => [cx - near, cy - vsm],
+  /**
+   * Position the north station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param _ - Unused inner-column spacing.
+   * @param __ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   N:   (cx, cy, _, __, vsm) => [cx, cy - vsm * 2],
+  /**
+   * Position the northeast station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   NE:  (cx, cy, near, _, vsm) => [cx + near, cy - vsm],
+  /**
+   * Position the southeast station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   SE:  (cx, cy, near, _, vsm) => [cx + near, cy + vsm],
+  /**
+   * Position the south station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param _ - Unused inner-column spacing.
+   * @param __ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   S:   (cx, cy, _, __, vsm) => [cx, cy + vsm * 2],
+  /**
+   * Position the southwest station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   SW:  (cx, cy, near, _, vsm) => [cx - near, cy + vsm],
+  /**
+   * Position the west station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param _ - Unused inner-column spacing.
+   * @param far - Outer-column offset.
+   * @returns Unscaled station coordinates.
+   */
   W:   (cx, cy, _, far) => [cx - far, cy],
+  /**
+   * Position the east station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param _ - Unused inner-column spacing.
+   * @param far - Outer-column offset.
+   * @returns Unscaled station coordinates.
+   */
   E:   (cx, cy, _, far) => [cx + far, cy],
+  /**
+   * Position the far northwest station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   FNW: (cx, cy, near, _, vsm) => [cx - near, cy - vsm * 3],
+  /**
+   * Position the far northeast station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   FNE: (cx, cy, near, _, vsm) => [cx + near, cy - vsm * 3],
+  /**
+   * Position the far southwest station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   FSW: (cx, cy, near, _, vsm) => [cx - near, cy + vsm * 3],
+  /**
+   * Position the far southeast station in the reference grid.
+   *
+   * @param cx - Horizontal origin.
+   * @param cy - Vertical origin.
+   * @param near - Inner-column offset.
+   * @param _ - Unused outer-column spacing.
+   * @param vsm - Vertical distance between grid rows.
+   * @returns Unscaled station coordinates.
+   */
   FSE: (cx, cy, near, _, vsm) => [cx + near, cy + vsm * 3],
 };
 
 /**
- * Compute full layout data for rendering.
- * Matches the original board_setup.js positioning.
+ * Fit active stations and slots inside the canvas while reserving the indicator strip.
+ *
+ * @param boardSize - Number of players defining the active topology.
+ * @param canvasWidth - Canvas pixel width, default 950.
+ * @param canvasHeight - Canvas pixel height, default 650.
+ * @returns Station positions, piece scale, slot geometry and canvas dimensions.
  */
 export function computeLayout(
   boardSize: 2 | 3 | 4,

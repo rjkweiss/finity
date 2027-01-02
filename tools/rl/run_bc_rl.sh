@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
-# Finity RL: step 2 of the route to a competitive learned agent.
-#
-#   A. two bigger copies of Medium (hidden 512 and 1024, 20 epochs) next to the existing one (256, 10 epochs)
-#   B. pick the copy that scores best against Easy (validation accuracy breaks a tie)
-#   C. RL on top of that copy against Easy, two arms that differ only in shaping (own, none), 500,000 steps each
-#   D. zip the results
-#
-# Run from the repo root with the .venv active and the Mac plugged in:
-#     caffeinate -i bash tools/rl/run_bc_rl.sh
-# About 100 minutes (estimate: about 10 for A, about 45 per RL arm). Safe to stop and start again: finished runs
-# are skipped (a run counts as finished when it has final.pt).
+# Compare larger Medium clones, select a checkpoint and fine-tune with and without reward shaping.
+# Run from the repository root. Check tools/rl/README.md and the output paths before starting.
 
 set -u -o pipefail
 DATA=data/imitation/medium-v1
 mkdir -p runs
+
+# Print a timestamped progress heading.
+# Arguments: $1 identifies the current stage.
+# Returns: Exit status of the final echo.
 step() { echo; echo "=== $(date '+%H:%M:%S')  $1"; }
+
+# Check for the named run's final checkpoint.
+# Arguments: $1 is the run name.
+# Returns: Zero if runs/$1/final.pt exists as a file, nonzero otherwise.
 done_run() { [ -f "runs/$1/final.pt" ]; }
 
 step "A. bigger copies of Medium (about 10 min)"

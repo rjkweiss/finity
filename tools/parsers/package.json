@@ -5,8 +5,8 @@
   "description": "Data parsers — BGA game logs and HTML path patterns to GameRecord format",
   "type": "module",
   "scripts": {
-    "parse:bga": "tsx src/game-log-parser.ts",
-    "parse:paths": "tsx src/path-pattern-parser.ts",
+    "records:check": "tsx build-records.ts ../../data/logs ../../data/path_patterns.txt",
+    "records:build": "tsx build-records.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

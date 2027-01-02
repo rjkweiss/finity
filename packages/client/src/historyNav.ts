@@ -1,12 +1,5 @@
 /**
- * History navigation for the Play view: step back through earlier positions
- * and return to the live game, without undoing anything.
- *
- * Viewing history never changes the game. The orchestrator's state stays
- * where it is; the view simply shows an earlier position, rebuilt by replaying
- * moves from the start. Play resumes from the live position.
- *
- * Kept free of React so the rules can be tested directly.
+ * @file Navigate a read-only prefix of recorded play while keeping the running game's state intact.
  */
 
 import { applyMove, type FinityGameState, type RecordedMove } from '@finity/engine';
@@ -21,16 +14,13 @@ export type ViewIndex = number | null;
 export type HistoryAction = 'back' | 'forward' | 'live';
 
 /**
- * Next view after a button press.
+ * Move the view within available history and follow live play upon reaching the newest state.
  *
- * @param totalMoves  moves played so far in the live game
- * @param firstIndex  earliest viewable position: the move count of the state
- *                    the game started from (non-zero when a game was restored
- *                    mid-way, since earlier positions are not available)
- *
- * Back from live shows the position before the last move. Forward past the
- * newest position — or onto it — returns to live, so the board never sits on
- * a frozen copy of the current position.
+ * @param view - Displayed count, or null if live.
+ * @param totalMoves - Number of moves played so far.
+ * @param action - Navigation command.
+ * @param firstIndex - Move count already present at restore time, default zero.
+ * @returns Historical move count, or null for the live position.
  */
 export function navigateHistory(
     view: ViewIndex,
@@ -55,9 +45,13 @@ export function navigateHistory(
 }
 
 /**
- * The position after the first `k` moves of the live history, rebuilt by
- * replaying from `initial`. Deterministic: the engine's applyMove is pure, so
- * this is exactly the position that was on the board at the time.
+ * Apply a history prefix above the initial state's existing move count.
+ *
+ * @param initial - Starting or restored position.
+ * @param moves - Complete move history including any restored prefix.
+ * @param k - Requested number of applied moves.
+ * @returns Rebuilt position capped at the available moves. Reapplied actions receive fresh
+ *   timestamps.
  */
 export function positionAt(
     initial: FinityGameState,
@@ -72,7 +66,13 @@ export function positionAt(
     return s;
 }
 
-/** Short status line for the board while history is shown. */
+/**
+ * Explain which historical board is on screen.
+ *
+ * @param view - Viewed move count, or null if live.
+ * @param totalMoves - Current game length in moves.
+ * @returns Status message or null for live play.
+ */
 export function historyLabel(view: ViewIndex, totalMoves: number): string | null {
     if (view === null) return null;
     const where = view === 0 ? 'the starting position' : `the position after move ${view}`;

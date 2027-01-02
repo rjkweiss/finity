@@ -1,24 +1,9 @@
 /**
- * Finity Game Engine — Layered Path Planner
+ * @file Estimate a route to the center on a station-by-step graph and recount rings for repeated
+ * intermediate visits.
  *
- * Answers one question: how many moves is a player from completing a path?
- *
- * A winning path is a walk of exactly 8 arrow steps from the player's base
- * post to the centre, where step k must use an arrow of colour
- * `pathPattern[k]`, with one of the player's rings on every intermediate
- * station visited. That is a 9-layer graph (layer = step number, 0..8) over
- * the stations, small enough to search exhaustively in well under a
- * millisecond.
- *
- * The planner runs a shortest-path search over (station, layer), where each
- * step costs the moves needed to make it possible:
- *
- *   arrow of the right colour already points the right way   0
- *   same colour points the wrong way (one reversal)          1
- *   an open slot in that station pair (one placement)        1
- *   a wrong-colour arrow in the pair (removal + placement)   2
- *   a ring needed on the station we arrive at                +1
- *
+ * The estimate uses layers zero through eight. Matching arrows cost zero. Reversals or placements
+ * cost one, and replacing an unusable arrow can cost two. Missing ring support adds a move.
  */
 
 import type {
@@ -64,6 +49,7 @@ export interface PlanStep {
     /** True when arriving at `to` also needs a ring placed. */
     readonly needsRing: boolean;
 }
+
 
 export interface LayeredPlan {
     /** Minimum moves (arrows + rings) to complete a path. Infinity if none. */
@@ -122,6 +108,13 @@ const KINDS: StepKind[] = ['existing', 'reverse', 'place', 'displace'];
  */
 const CACHE = new WeakMap<FinityGameState, Map<PlayerColor, { plan: LayeredPlan; stamp: string }>>();
 
+/**
+ * Look up a player's plan in a per-state cache, rebuilding it if the position hash changed.
+ *
+ * @param state - Current game position.
+ * @param color - Player planning a route.
+ * @returns A shared route and cost estimate, with a null route and infinite cost when unreachable.
+ */
 export const layeredPlan = (
     state: FinityGameState,
     color: PlayerColor
@@ -140,7 +133,13 @@ export const layeredPlan = (
     return plan;
 };
 
-/** Convenience accessor. */
+/**
+ * Read the layered estimate for a path from the current base.
+ *
+ * @param state - Current game position.
+ * @param color - Player planning a route.
+ * @returns Estimated moves for arrows and rings, or Infinity when no plan exists.
+ */
 export const movesToWin = (state: FinityGameState, color: PlayerColor): number =>
     layeredPlan(state, color).movesToWin;
 
@@ -148,6 +147,13 @@ export const movesToWin = (state: FinityGameState, color: PlayerColor): number =
 // Plan construction
 // =============================================================
 
+/**
+ * Run a bucketed shortest-path search and reconstruct the chosen eight steps.
+ *
+ * @param state - Current game position.
+ * @param color - Player planning a route.
+ * @returns A plan with corrected ring demand, or NO_PLAN for an invalid start, pattern or route.
+ */
 const buildPlan = (state: FinityGameState, color: PlayerColor): LayeredPlan => {
     const start = basePostStation(state, color);
     const pattern = state.pathPattern;
@@ -194,7 +200,14 @@ const buildPlan = (state: FinityGameState, color: PlayerColor): LayeredPlan => {
         ringPlaceable[idx] = placeable;
     }
 
-    /** Cheapest way to get an arrow of colour ci pointing fi -> ti, or -1. */
+    /**
+     * Price a directed step using existing arrows, reversals, placements or displacement.
+     *
+     * @param fi - Origin station index.
+     * @param ti - Destination station index.
+     * @param ci - Color index, zero for black and one for white.
+     * @returns Cost in the high bits and action kind in the low four bits, or −1 if impossible.
+     */
     const stepCost = (fi: number, ti: number, ci: number): number => {
         const base = (fi * N_STATIONS + ti) * 3;
         if (PAIR_SLOTS[base] < 0) return -1;

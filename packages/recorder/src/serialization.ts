@@ -1,23 +1,48 @@
-// GameRecord <-> JSON (DOM-free: usable from Node, tests, tournament
-// runner). The browser download helper lives in the client (recordExport.ts).
-// Records are plain JSON end to end (the engine state holds no Maps/Sets/bigints —
-// zobristHash is a hex string), so JSON.parse(JSON.stringify(record)) is lossless.
+/**
+ * @file Serialize version 1 game records, derive local download names and check the structure of
+ * imported JSON.
+ */
 
 import type { GameRecord } from '@finity/engine';
 
+/**
+ * Pretty-print a replay for file export.
+ *
+ * @param record - Game record with JSON-compatible metadata.
+ * @returns Two-space indented JSON text.
+ */
 export function recordToJson(record: GameRecord): string {
     return JSON.stringify(record, null, 2);
 }
 
+/**
+ * Build a local-time download name with a short game ID.
+ *
+ * @param record - Recording with a start timestamp and game ID.
+ * @returns A finity-prefixed JSON filename with date, hour, minute and the first eight ID characters.
+ */
 export function recordFileName(record: GameRecord): string {
     const d = new Date(record.timestamp);
+
+    /**
+     * Format a date or time component.
+     *
+     * @param n - Local calendar or clock component.
+     * @returns Decimal digits padded to at least two places.
+     */
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
     return `finity-${stamp}-${record.gameId.slice(0, 8)}.json`;
 }
 
-/** Parse + structurally validate an imported record. Throws Error with a
- *  human-readable message on anything that would break replay. */
+/**
+ * Parse a version 1 replay and check its outer fields without validating move legality.
+ *
+ * @param text - JSON text from the selected record.
+ * @returns Parsed record for further validation or trusted replay.
+ * @throws If the JSON, version, initial board, move entries or required metadata fail structural
+ *   checks.
+ */
 export function parseGameRecord(text: string): GameRecord {
     let raw: unknown;
     try {

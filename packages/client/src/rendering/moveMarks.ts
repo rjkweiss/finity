@@ -1,13 +1,6 @@
 /**
- * Board marks for moves: what to outline on the board to show a move.
- *
- * Two uses, drawn in two styles:
- *   'last'  — the most recent move, pulsing, so a human can follow the AI.
- *   'hover' — a move the mouse is over in the move log, so a line like
- *             "places a black arrow at SW-NW right" can be found on the board.
- *
- * Kept free of p5 and React so it can be tested directly; the display
- * handler only turns these into shapes.
+ * @file Derive renderer-independent annotations for the displayed board's last move and the hovered
+ * log entry.
  */
 
 import type { MoveAction, StationName } from '@finity/engine';
@@ -27,7 +20,13 @@ export interface MoveMark {
     readonly removal: boolean;
 }
 
-/** The mark for one move, or null for a move with nothing to point at. */
+/**
+ * Extract the target and any movement direction, source or removal cue.
+ *
+ * @param move - Action to annotate.
+ * @param style - Last-move or hover treatment.
+ * @returns Move mark or null when there is no useful target.
+ */
 export function markForMove(move: MoveAction, style: MarkStyle): MoveMark | null {
     const target = primaryTarget(move);
     if (!target) return null;
@@ -53,9 +52,11 @@ export function markForMove(move: MoveAction, style: MarkStyle): MoveMark | null
 }
 
 /**
- * Marks for the board: the last move that produced the position being shown,
- * plus the move being hovered in the log. When both are the same move, the
- * hover mark alone is drawn.
+ * Build annotations with hover taking precedence for identical actions.
+ *
+ * @param lastMove - Action producing the displayed board, if any.
+ * @param hovered - Action under the pointer in the log, if any.
+ * @returns Zero to two marks in draw order.
  */
 export function boardMarks(
     lastMove: MoveAction | null | undefined,

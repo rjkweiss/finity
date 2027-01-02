@@ -1,16 +1,7 @@
-// The real GameRecorder behind the orchestrator's GameRecorderLike seam.
-// Every game played through the orchestrator (human or AI) produces a `GameRecord`
-// in the SAME format the BGA pipeline's record-builder emits, so live games and
-// scraped games flow into one corpus. Like the orchestrator, this module depends
-// only on the engine — no React, no DOM — so it runs identically in the browser,
-// Web Workers, and a headless Node tournament runner.
-//
-// Lifecycle (driven by the orchestrator):
-//   begin(initialState)   — construction and every reset(); starts a fresh record
-//   recordMove(move, ...) — after each applied move
-//   finalize(result)      — when the game ends
-//   toRecord()            — snapshot at ANY point (result is null mid-game), so an
-//                           in-progress game can be exported/inspected too.
+/**
+ * @file Capture the orchestrator's opening state, applied moves and optional final result as version
+ * 1 game records.
+ */
 
 import type {
     AgentInfo,
@@ -27,13 +18,22 @@ import type { PlayerAgent } from '@finity/agents';
  *  colors are present). Declared here so the recorder never imports from client. */
 export type SeatMap = Partial<Record<PlayerColor, PlayerAgent>>;
 
-/** AgentInfo is the persisted subset of PlayerAgent (id/type/label/author). */
+/**
+ * Select the agent fields persisted in a replay.
+ *
+ * @param agent - Player assigned to a seat.
+ * @returns ID, type, label and author without executable behavior.
+ */
 export function agentInfoFrom(agent: PlayerAgent): AgentInfo {
     return { id: agent.id, type: agent.type, label: agent.label, author: agent.author };
 }
 
-/** Derive the record's agent map from the orchestrator's AgentMap (seated colors only —
- *  same partial-fill convention as record-builder's BGA records). */
+/**
+ * Map occupied seats to replay metadata.
+ *
+ * @param agents - Potentially partial color-to-player mapping.
+ * @returns Agent descriptions keyed by the colors present at the table.
+ */
 export function agentInfoMap(agents: SeatMap): Record<PlayerColor, AgentInfo> {
     const out = {} as Record<PlayerColor, AgentInfo>;
     for (const [color, agent] of Object.entries(agents)) {
@@ -42,6 +42,11 @@ export function agentInfoMap(agents: SeatMap): Record<PlayerColor, AgentInfo> {
     return out;
 }
 
+/**
+ * Generate an identifier at the start of a recording.
+ *
+ * @returns A UUID when available, otherwise a time-based ID with a random suffix.
+ */
 function newGameId(): string {
     const c = globalThis.crypto as Crypto | undefined;
     if (c?.randomUUID) return c.randomUUID();
@@ -56,6 +61,12 @@ export interface GameRecorderOptions {
     gameId?: string;
     /** Merged into record.metadata (alongside source: 'live'). */
     metadata?: Record<string, unknown>;
+
+    /**
+     * Supply a clock for deterministic recording.
+     *
+     * @returns Timestamp in milliseconds since the Unix epoch.
+     */
     now?: () => number; // injectable clock for deterministic tests
 }
 
@@ -63,6 +74,12 @@ export class GameRecorder {
     private readonly agents: Record<PlayerColor, AgentInfo>;
     private readonly pinnedGameId?: string;
     private readonly metadata?: Record<string, unknown>;
+
+    /**
+     * Read the clock chosen at construction.
+     *
+     * @returns Timestamp in milliseconds since the Unix epoch.
+     */
     private readonly now: () => number;
 
     private gameId = '';
@@ -71,6 +88,11 @@ export class GameRecorder {
     private moves: RecordedMove[] = [];
     private result: GameResult | null = null;
 
+    /**
+     * Configure seat metadata and the clock for subsequent recordings.
+     *
+     * @param opts - Agent descriptions, optional fixed ID, metadata and time source.
+     */
     constructor(opts: GameRecorderOptions) {
         this.agents = opts.agents;
         this.pinnedGameId = opts.gameId;
@@ -78,9 +100,12 @@ export class GameRecorder {
         this.now = opts.now ?? (() => Date.now());
     }
 
-    /** Start a fresh record from `initialState`. The orchestrator calls this on
-     *  construction and on every reset(); the state is deep-cloned so later engine
-     *  transitions can never reach back into the record. */
+    /**
+     * Discard the previous recording and deep-copy the new opening position.
+     *
+     * @param initialState - Game state before the recorder's first move.
+     * @returns No value.
+     */
     begin(initialState: FinityGameState): void {
         this.gameId = this.pinnedGameId ?? newGameId();
         this.startedAt = this.now();
@@ -89,9 +114,14 @@ export class GameRecorder {
         this.result = null;
     }
 
-    /** Called by the orchestrator AFTER the move was applied (and after its
-     *  repetition/max-move overrides), so `moves` is exactly the applied sequence.
-     *  moveIndex is derived from our own array — replay = fold(applyMove, moves). */
+    /**
+     * Append a cloned action with a local index and timestamp after begin has run.
+     *
+     * @param move - Action already applied by the orchestrator.
+     * @param color - Acting player.
+     * @param _state - Post-move state accepted for the orchestrator contract and otherwise unused.
+     * @returns No value.
+     */
     recordMove(move: MoveAction, color: PlayerColor, _state: FinityGameState): void {
         if (!this.initialState) return; // begin() not called — nothing to attach to
         this.moves.push({
@@ -102,12 +132,21 @@ export class GameRecorder {
         });
     }
 
+    /**
+     * Attach the supplied game result to subsequent snapshots.
+     *
+     * @param result - Completed game outcome, retained by reference.
+     * @returns No value.
+     */
     finalize(result: GameResult): void {
         this.result = result;
     }
 
-    /** Snapshot the record. Safe to call mid-game (result is null until finalize).
-     *  Returns null only before the first begin(). */
+    /**
+     * Snapshot the opening and moves. Agent metadata and the result remain shared.
+     *
+     * @returns Null before begin, otherwise a record whose result stays null until finalize.
+     */
     toRecord(): GameRecord | null {
         if (!this.initialState) return null;
         return {

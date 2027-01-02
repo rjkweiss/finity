@@ -1,6 +1,6 @@
 """
-One bounded, offline self-play and training iteration. Never changes
-the deployed model.
+Run a bounded offline training cycle and verify intermediate files
+before resuming a completed stage.
 """
 
 import argparse
@@ -18,20 +18,46 @@ DEPLOYED = ROOT.parents[1] / "packages/agents/src/graph/checkpoint.json"
 
 
 def run(*args):
+    """
+    Execute a logged subprocess from the training runner directory.
+    Args:
+        *args: Program and arguments converted to strings.
+    Returns:
+        None.
+    Raises:
+        subprocess.CalledProcessError: The command exits unsuccessfully.
+    """
     command = [str(s) for s in args]
     print("Running", subprocess.list2cmdline(command), flush=True)
     subprocess.run(command, cwd=ROOT, check=True)
 
 
 def digest(file):
+    """
+    Fingerprint a cycle file without loading it all into memory.
+    Args:
+        file: Path object for the input artifact.
+    Returns:
+        Hexadecimal SHA-256 digest.
+    """
     with file.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def checked_stage(out, name, inputs, outputs, operation):
     """
-    Keep completed work. Archive incomplete outputs before retrying a failed
-    step.
+    Verify a finished stage or preserve partial outputs before
+    running it again.
+    Args:
+        out: Cycle output directory.
+        name: Stage name used for its completion marker.
+        inputs: Files whose contents determine the stage.
+        outputs: Expected files beneath the cycle directory.
+        operation: Callable that produces all expected outputs.
+    Returns:
+        None.
+    Raises:
+        ValueError: Recorded input or output digests no longer match.
     """
     marker = out / (name + ".ready.json")
     files = [path.relative_to(out).parts[0] for path in outputs]
@@ -72,14 +98,28 @@ def checked_stage(out, name, inputs, outputs, operation):
 
 def comparison(parent, candidate, validation, matches):
     """
-    Pair on the exact same development starts.
-    Reuse identical fixed-work trajectories.
+    Choose comparable development matches and reuse validation games for
+    identical inference parameters.
+    Args:
+        parent: Parent model file.
+        candidate: Proposed model file.
+        validation: Parent development games, or None for imported validation.
+        matches: Callable that schedules matches for a label, split and model.
+    Returns:
+        Candidate games path and optional reference path.
     """
     if validation is None:
         # Imported development files can have any mix of policies or budgets.
         return matches("comparison", "dev", candidate), None
 
     def inference(path):
+        """
+        Load the parameters used for inference while ignoring the display name.
+        Args:
+            path: Model JSON path.
+        Returns:
+            Checkpoint dictionary with its name removed.
+        """
         data = json.loads(path.read_text())
         data.pop("name", None)
         return data
@@ -91,6 +131,12 @@ def comparison(parent, candidate, validation, matches):
 
 
 def main():
+    """
+    Coordinate match generation, dataset export, training and optional
+    comparison for one cycle.
+    Returns:
+        None.
+    """
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--out", required=True, type=Path, help="A new experiment directory"
@@ -194,6 +240,15 @@ def main():
     )
 
     def matches(label, split, model):
+        """
+        Schedule or resume one set of games for the cycle.
+        Args:
+            label: Output stem for the match set.
+            split: Pattern partition used for scheduling.
+            model: Checkpoint to evaluate or train against.
+        Returns:
+            Path to the resulting JSONL file.
+        """
         train = split == "train"
         path = out / (label + ".jsonl")
         profiles = "hard" if train else "hard,medium"
@@ -237,6 +292,16 @@ def main():
         return path
 
     def export(label, split, files, stride):
+        """
+        Prepare a verified binary dataset and manifest for a cycle stage.
+        Args:
+            label: Stage and output name.
+            split: Partition expected in the games.
+            files: Match files to encode.
+            stride: Spacing between sampled positions.
+        Returns:
+            Output prefix shared by the binary file and manifest.
+        """
         prefix = out / label
         checked_stage(
             out,

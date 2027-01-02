@@ -1,18 +1,6 @@
 /**
- * Finity Game Engine — Legal Move Generation
- *
- * Faithful port of `GameState.possible_moves(color)` from the original
- * game_state.js. Produces the complete set of legal MoveActions for `color`,
- * each shaped so `applyMove` consumes it without further validation.
- *
- * Seven generators, concatenated in the original's order:
- *   ring placement, base-post move, blocker relocate, blocker remove,
- *   arrow place, arrow reverse, arrow remove.
- *
- * Every candidate is gated through the same validators `applyMove` relies on
- * (canBlockSlot, violatesReplacementRule, isRedundant, occupiesHighPoint) plus
- * reachableStations from the path analyzer, so a generated move can never be
- * rejected at apply time.
+ * @file Generate actions in replay order and apply supply, placement, multiplayer and immediate-undo
+ * restrictions.
  *
  */
 
@@ -53,9 +41,12 @@ const RING_SUPPLY_PER_SIZE = 8;
 /** thirty-two bridges of each color, shared by all players */
 const ARROW_SUPPLY_PER_COLOR = 32;
 
-/** Rings of each size belonging to `color` currently on the board. Counted in
- *  one pass and hoisted out of the generator loops: these are the hottest
- *  functions in search, so per-candidate recounting is not affordable.
+/**
+ * Count an owner's placed rings once per generation pass.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Counts by small, medium and large size.
  */
 const ringsOnBoard = (
     state: FinityGameState,
@@ -70,9 +61,11 @@ const ringsOnBoard = (
     return counts;
 }
 
-/** Bridges of each colour currently on the board. Bridges are a shared pool,
- *  not owned by a player, so this is not parameterised by PlayerColor.
- *  Counts slots directly rather than via getAllArrows, which allocates.
+/**
+ * Count arrows drawn from the shared supply.
+ *
+ * @param state - Current game position.
+ * @returns Black and white counts across all slots.
  */
 const arrowsOnBoard = (state: FinityGameState): Record<ArrowColor, number> => {
     const counts = { b: 0, w: 0 };
@@ -88,9 +81,11 @@ const arrowsOnBoard = (state: FinityGameState): Record<ArrowColor, number> => {
 // =============================================================
 
 /**
- * All legal moves for `color`. Defaults to the player whose turn it is.
- * Mirrors GameState.possible_moves(color): a flat concat of the seven
- * per-type generators below.
+ * Combine piece-specific actions and apply the multiplayer restriction.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating moves. Defaults to the active seat.
+ * @returns Ordered candidates before the exact board-undo check.
  */
 export const possibleMoves = (
     state: FinityGameState,
@@ -118,8 +113,11 @@ export const possibleMoves = (
 }
 
 /**
- * PossibleMoves PLUS the state-based no-immediate-undo rule.
- * Orchestrator and UI call legalMoves so the rule is enforced exactly where a move actually gets played
+ * Exclude actions that immediately restore the preceding board.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating moves. Defaults to the active seat.
+ * @returns Ordered legal actions. Saved legal indices depend on this order.
  */
 export const legalMoves = (
     state: FinityGameState,
@@ -133,10 +131,11 @@ export const legalMoves = (
 // =============================================================
 
 /**
- * A ring may be placed on any reachable station that has fewer than 3 rings
- * and is not the player's own base-post station. Ring size is the station's
- * topmost opening (s → m → l). No per-player supply cap (matches original).
+ * Consider reachable non-center stations other than the player's own base.
  *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Placements in the first free opening that respect the eight-per-size supply.
  */
 const possibleRingMoves = (
     state: FinityGameState,
@@ -174,9 +173,11 @@ const possibleRingMoves = (
 // =============================================================
 
 /**
- * A base post may move to any empty (non-center) station such that, treating
- * that station as the new path start, at least one reachable station still
- * holds one of the player's rings (new_path_has_rings).
+ * Enumerate ordinary relocations for a mobile base.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Base replacements whose new path reaches an owned ring.
  */
 const possibleBasePostMoves = (
     state: FinityGameState,
@@ -195,6 +196,14 @@ const possibleBasePostMoves = (
     return moves;
 }
 
+/**
+ * Test a non-center destination for a free base slot and access to an owned ring.
+ *
+ * @param state - Current game position.
+ * @param name - Candidate station.
+ * @param color - Owner of the moving base.
+ * @returns True if ordinary relocation is allowed.
+ */
 const canMoveBasePost = (
     state: FinityGameState,
     name: StationName,
@@ -213,8 +222,11 @@ const canMoveBasePost = (
 // =============================================================
 
 /**
- * A base post is trapped when ALL stations adjacent to it are completely filled by opponent's rings
- * The center station is excluded from adjacency check since it is always have a ring for each player
+ * Inspect the active neighbors of the base, excluding the center.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns True if at least one neighbor exists and all are full of opposing rings.
  */
 export const isBasePostTrapped = (
     state: FinityGameState,
@@ -238,8 +250,11 @@ export const isBasePostTrapped = (
 };
 
 /**
- * A trapped player may spend a turn teleporting their base post to an EMPTY station -- one with no rings on it at all
- * If no empty stations exists, this returns nothing and the trapped player falls back to bridge and blocker moves only
+ * Enumerate escape destinations for an already trapped base.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Replacements at non-center stations without a base or rings.
  */
 const possibleTeleportMoves = (
     state: FinityGameState,
@@ -263,6 +278,14 @@ const possibleTeleportMoves = (
     return moves;
 };
 
+/**
+ * Check a prospective start and its reachable stations for an owned ring.
+ *
+ * @param state - Current game position.
+ * @param fromStation - Proposed new base station.
+ * @param color - Player whose rings count.
+ * @returns True when at least one such ring is reachable.
+ */
 const newPathHasRings = (
     state: FinityGameState,
     fromStation: StationName,
@@ -282,11 +305,11 @@ const newPathHasRings = (
 // =============================================================
 
 /**
- * Each of the player's blockers may move to any empty slot (both endpoint
- * stations active) that passes the first-move restriction.
+ * Pair each own blocker with an empty active slot that passes the opening rule.
  *
- * CHECK W/ TONY: original checks only `contains === null` here — NOT the `blocked` interference flag —
- * so blockers may sit in interfered slots. Is this desired behavior?
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Relocations including empty slots affected by arrow interference.
  */
 const possibleBlockerMoves = (
     state: FinityGameState,
@@ -318,8 +341,11 @@ const possibleBlockerMoves = (
 // =============================================================
 
 /**
- * Opponent blockers may be removed only once the board holds more than
- * BLOCKER_REMOVE_MIN_ARROWS arrows.
+ * Check the shared arrow count before allowing opposing blocker removal.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Removal actions for opposing blockers once at least 20 arrows are on the board.
  */
 const possibleBlockerRemoveMoves = (
     state: FinityGameState,
@@ -342,10 +368,11 @@ const possibleBlockerRemoveMoves = (
 // =============================================================
 
 /**
- * For every empty, unblocked slot (both endpoints active) passing the
- * first-move restriction, both arrow colors and the directed (from → to)
- * orientation implied by the slot's owning station, kept if non-redundant
- * and not an immediate undo.
+ * Enumerate available directions and colors subject to interference, stock and replacement limits.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Nonredundant arrow placements satisfying the opening rule.
  */
 const possibleArrowPlaceMoves = (
     state: FinityGameState,
@@ -404,10 +431,10 @@ const possibleArrowPlaceMoves = (
 // =============================================================
 
 /**
- * Any arrow may be reversed (swap from/to, same color, same slot) if the
- * reversed direction is non-redundant and it isn't an immediate undo.
- * Redundancy is checked against the post-reversal destination, i.e. the
- * arrow's current fromStation.
+ * Swap each arrow's endpoints while preserving its slot and color.
+ *
+ * @param state - Current game position.
+ * @returns Reversals that would not duplicate a parallel arrow.
  */
 const possibleArrowReverseMoves = (state: FinityGameState): MoveAction[] => {
     const moves: MoveAction[] = [];
@@ -436,8 +463,11 @@ const possibleArrowReverseMoves = (state: FinityGameState): MoveAction[] => {
 // =============================================================
 
 /**
- * The player may remove arrows that point INTO a station whose high point they
- * occupy.  Bridges pointing into the center are excluded.
+ * Find incoming arrows at controlled high points outside the center.
+ *
+ * @param state - Current game position.
+ * @param color - Player generating the action.
+ * @returns Removal actions for eligible arrows.
  */
 const possibleArrowRemoveMoves = (
     state: FinityGameState,
@@ -475,7 +505,13 @@ const possibleArrowRemoveMoves = (
 // Internal
 // =============================================================
 
-/** Both stations a slot connects are active on the current board. */
+/**
+ * Check the topology of a candidate slot.
+ *
+ * @param state - Current game position.
+ * @param slotId - Slot whose station pair to test.
+ * @returns True if both endpoint stations exist on the current board.
+ */
 const stationsActive = (state: FinityGameState, slotId: number): boolean => {
     const pair = SLOT_TO_STATIONS[slotId];
     if (!pair) return false;

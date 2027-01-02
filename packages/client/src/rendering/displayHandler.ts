@@ -1,14 +1,4 @@
-/**
- * Display Handler — ported from display_handler.js
- *
- * Draws the Finity board using p5.js. Reads from the new engine's
- * FinityGameState and LayoutData instead of the old mutable objects.
- *
- * Changes from original:
- *   - Uses type fields instead of constructor.name
- *   - Reads pixel positions from LayoutData instead of game objects
- *   - Station names use compass system
- */
+/** @file Draw the board, pieces, movement annotations and human input previews on a p5 canvas. */
 
 import type p5 from 'p5';
 import type {
@@ -72,16 +62,39 @@ export class DisplayHandler {
    *  stay proportional to the stations on shrunk 3p/4p boards. */
   private scale = 1;
 
+  /**
+   * Apply the current board scale to a reference measurement.
+   *
+   * @param n - Length at scale one.
+   * @returns Length in rendered pixels.
+   */
   private sz(n: number): number {
     return n * this.scale;
   }
 
+  /**
+   * Connect a drawing context to the loaded sprite set.
+   *
+   * @param p5Instance - Active p5 sketch.
+   * @param imgs - Decoded board and piece images.
+   * @param bgColor - Grayscale, RGB or RGBA components used to clear each frame.
+   */
   constructor(p5Instance: p5, imgs: GameImages, bgColor: number[]) {
     this.p = p5Instance;
     this.imgs = imgs;
     this.bgColor = bgColor;
   }
 
+  /**
+   * Clear the canvas and layer board, move marks, legal targets and preview in that order.
+   *
+   * @param state - Position to render.
+   * @param layout - Shared station and slot geometry for this board.
+   * @param movePreview - Optional ghost piece.
+   * @param highlights - Current clickable board targets.
+   * @param marks - Last-move and hover annotations.
+   * @returns No value.
+   */
   display(
     state: FinityGameState,
     layout: LayoutData,
@@ -113,8 +126,13 @@ export class DisplayHandler {
     }
   }
 
-  /** Ring/circle markers on the legal targets the player can click this turn.
-   *  Colors are in the canvas's colorMode(RGB, 1) space (0..1 channels + alpha). */
+  /**
+   * Mark selectable stations and slots for the active player.
+   *
+   * @param targets - Legal click targets.
+   * @param layout - Shared station and slot geometry for this board.
+   * @returns No value.
+   */
   private drawHighlights(targets: readonly BoardTarget[], layout: LayoutData): void {
     const p = this.p;
     p.push();
@@ -142,11 +160,25 @@ export class DisplayHandler {
   private static readonly LAST_MOVE: [number, number, number] = [1, 0.4, 0.8];
   private static readonly HOVER: [number, number, number] = [1, 1, 1];
 
+  /**
+   * Resolve a mark to its drawing position.
+   *
+   * @param t - Board target to locate.
+   * @param layout - Shared station and slot geometry for this board.
+   * @returns Center or midpoint, or undefined without geometry.
+   */
   private targetPos(t: BoardTarget, layout: LayoutData): [number, number] | undefined {
     const pos = t.kind === 'station' ? layout.stationPositions[t.station] : layout.slotLayouts[t.slotId]?.midpoint;
     return pos ?? undefined;
   }
 
+  /**
+   * Annotate recent and hovered actions, including direction, removals and blocker origins.
+   *
+   * @param marks - Move annotations in draw order.
+   * @param layout - Shared station and slot geometry for this board.
+   * @returns No value.
+   */
   private drawMoveMarks(marks: readonly MoveMark[], layout: LayoutData): void {
     const p = this.p;
 
@@ -217,9 +249,16 @@ export class DisplayHandler {
   // Board Drawing
   // ===============================
 
+  /**
+   * Render the pattern indicators, stations and placed pieces.
+   *
+   * @param state - Board contents and current pattern.
+   * @param layout - Shared station and slot geometry for this board.
+   * @returns No value.
+   */
   private drawBoard(state: FinityGameState, layout: LayoutData): void {
     // Draw stations
-    for (const [name, station] of Object.entries(state.board.stations)) {
+    for (const name of Object.keys(state.board.stations)) {
       const pos = layout.stationPositions[name as StationName];
       if (!pos) continue;
       this.drawStation(name as StationName, name === 'C', pos, layout.stationSize);
@@ -282,6 +321,15 @@ export class DisplayHandler {
   // Individual Piece Drawing
   // ===============================
 
+  /**
+   * Draw a station sprite with its name.
+   *
+   * @param name - Station label.
+   * @param isCenter - Select the central station image.
+   * @param pos - Station center in pixels.
+   * @param size - Rendered width and height.
+   * @returns No value.
+   */
   private drawStation(
     name: StationName, isCenter: boolean,
     pos: [number, number], size: [number, number],
@@ -296,6 +344,13 @@ export class DisplayHandler {
     this.p.text(name, pos[0], pos[1] - this.sz(50));
   }
 
+  /**
+   * Select a size-specific sprite and crop the owner's color.
+   *
+   * @param ring - Ring to draw.
+   * @param stationPos - Station center in pixels.
+   * @returns No value.
+   */
   private drawRing(ring: RingState, stationPos: [number, number]): void {
     const sizeKey = `rings_${ring.size}` as keyof GameImages;
     const img = this.imgs[sizeKey] as p5.Image;
@@ -307,12 +362,27 @@ export class DisplayHandler {
     this.p.image(img, stationPos[0], stationPos[1], this.sz(100), this.sz(100), ...crop);
   }
 
+  /**
+   * Place the owner's base sprite at a station.
+   *
+   * @param color - Base owner.
+   * @param stationPos - Station center in pixels.
+   * @returns No value.
+   */
   private drawBasePost(color: PlayerColor, stationPos: [number, number]): void {
     const crop = COLOR_CROPS[color];
     if (!crop) return;
     this.p.image(this.imgs.bp, stationPos[0], stationPos[1], this.sz(100), this.sz(100), ...crop);
   }
 
+  /**
+   * Orient an arrow on its occupied or prospective slot.
+   *
+   * @param arrow - Arrow with slot, color and direction.
+   * @param layout - Shared station and slot geometry for this board.
+   * @param isPreview - Use the preview sprite.
+   * @returns No value.
+   */
   private drawArrowPiece(arrow: ArrowState, layout: LayoutData, isPreview: boolean): void {
     const slotLayout = layout.slotLayouts[arrow.slotId];
     if (!slotLayout?.midpoint) return;
@@ -338,6 +408,14 @@ export class DisplayHandler {
     this.p.translate(-mx, -my);
   }
 
+  /**
+   * Position a colored blocker on its slot.
+   *
+   * @param blocker - Blocker carrying a color and slot ID.
+   * @param layout - Shared station and slot geometry for this board.
+   * @param isPreview - Use the preview sprite.
+   * @returns No value.
+   */
   private drawBlockerPiece(blocker: BlockerState, layout: LayoutData, isPreview: boolean): void {
     const slotLayout = layout.slotLayouts[blocker.slotId];
     if (!slotLayout?.midpoint) return;
@@ -360,6 +438,14 @@ export class DisplayHandler {
   // Move Preview
   // ===============================
 
+  /**
+   * Draw a prospective post, arrow or blocker. Ring previews lack a station coordinate.
+   *
+   * @param piece - Pending piece.
+   * @param state - Current position, reserved for contextual previews.
+   * @param layout - Shared station and slot geometry for this board.
+   * @returns No value.
+   */
   private drawMovePreview(piece: GamePiece, state: FinityGameState, layout: LayoutData): void {
     if (piece.type === 'ring') {
       // Ring preview needs a station position — for now skip
@@ -384,6 +470,13 @@ export class DisplayHandler {
 // Helpers
 // ===============================
 
+/**
+ * Classify the sign of a screen-space displacement.
+ *
+ * @param rise - Vertical change, positive downward.
+ * @param run - Horizontal change, positive rightward.
+ * @returns Directional label, defaulting to up for a zero displacement.
+ */
 function angleLabel(rise: number, run: number): string {
   if (rise > 0) {
     if (run > 0) return 'down_right';

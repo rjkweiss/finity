@@ -1,24 +1,9 @@
 /**
- * Finity Game Engine — Zobrist Hashing
+ * @file Compute stable game-position keys for board comparison and search, including the active seat
+ * when valid.
  *
- * A position hash for transposition detection in AI search. Each possible board
- * feature owns a random 64-bit key; the hash of a position is the XOR of all
- * active features' keys plus the side-to-move key. Because XOR is order-
- * independent, two move sequences that transpose to the same board produce the
- * same hash — which is exactly what a search transposition table needs.
- *
- * Key table layout (788 keys, matching the design doc):
- *   arrows      72 slots × 2 colors (b/w) × 2 directions   = 288
- *   rings       13 stations × 4 player colors × 3 sizes     = 156
- *   blockers    72 slots × 4 player colors                  = 288
- *   base posts  13 stations × 4 player colors               =  52
- *   side to move 4 player colors                            =   4
- *
- * The table is generated once at module load from a FIXED seed (splitmix64), so
- * it is deterministic across runs and processes — the engine stays pure (no
- * ambient Math.random). The hash is stored on FinityGameState as a hex string
- * (the state type is JSON-serializable; bigint is not), and recomputed by
- * applyMove.
+ * Keep the key order stable across runs. The table contains 288 arrow, 156 ring, 288 blocker, 52
+ * base and four side-to-move keys. Stored hashes are hexadecimal strings.
  */
 
 import type { FinityGameState, PlayerColor, ArrowColor } from './types';
@@ -52,6 +37,13 @@ const MASK64 = (1n << 64n) - 1n;
 // Deterministic key table (splitmix64 from a fixed seed)
 // -------------------------------------------------------------------------
 
+/**
+ * Generate deterministic 64-bit feature keys.
+ *
+ * @param seed - Initial generator state.
+ * @param n - Number of keys to allocate.
+ * @returns Keys in the feature layout's index order.
+ */
 function makeKeyTable(seed: bigint, n: number): bigint[] {
     let x = seed & MASK64;
     const out = new Array<bigint>(n);
@@ -73,27 +65,69 @@ const KEYS: bigint[] = makeKeyTable(0x00c0ffee_1decade5n, TABLE_SIZE);
 // Index helpers
 // -------------------------------------------------------------------------
 
+/**
+ * Map an owner to its fixed feature index.
+ *
+ * @param c - Player color to locate.
+ * @returns Zero-based color index, or −1 for an unknown color.
+ */
 function colorIndex(c: PlayerColor): number {
     return COLORS.indexOf(c);
 }
 
+/**
+ * Select the key for a directed arrow.
+ *
+ * @param slotId - Occupied slot ID.
+ * @param color - Black or white arrow color.
+ * @param dir - Zero for the stored endpoint order, one for the reverse.
+ * @returns Feature key for this slot, arrow color and orientation.
+ */
 function arrowKey(slotId: number, color: ArrowColor, dir: 0 | 1): bigint {
     const colorBit = color === 'b' ? 0 : 1;
     return KEYS[OFF_ARROWS + slotId * 4 + colorBit * 2 + dir];
 }
 
+/**
+ * Select the key for one ring opening.
+ *
+ * @param stationIdx - Numeric station index.
+ * @param colorIdx - Owner's color index.
+ * @param sizeIdx - Opening index from small to large.
+ * @returns Feature key for this location and owner.
+ */
 function ringKey(stationIdx: number, colorIdx: number, sizeIdx: number): bigint {
     return KEYS[OFF_RINGS + stationIdx * 12 + colorIdx * 3 + sizeIdx];
 }
 
+/**
+ * Select a blocker feature.
+ *
+ * @param slotId - Occupied slot ID.
+ * @param colorIdx - Owner's color index.
+ * @returns Key for the blocker and its owner.
+ */
 function blockerKey(slotId: number, colorIdx: number): bigint {
     return KEYS[OFF_BLOCKERS + slotId * 4 + colorIdx];
 }
 
+/**
+ * Select a base-post feature.
+ *
+ * @param stationIdx - Numeric station index.
+ * @param colorIdx - Owner's color index.
+ * @returns Key for the base location and owner.
+ */
 function basePostKey(stationIdx: number, colorIdx: number): bigint {
     return KEYS[OFF_BASEPOSTS + stationIdx * 4 + colorIdx];
 }
 
+/**
+ * Select the active-player feature.
+ *
+ * @param colorIdx - Active player's color index.
+ * @returns Key for the side to move.
+ */
 function sideKey(colorIdx: number): bigint {
     return KEYS[OFF_SIDES + colorIdx];
 }
@@ -103,10 +137,10 @@ function sideKey(colorIdx: number): bigint {
 // -------------------------------------------------------------------------
 
 /**
- * Full Zobrist hash of a position: pieces on the board plus the side to move,
- * returned as a lowercase hex string. Deliberately excludes move history, the
- * deadlock counter, gsId, winners, and playStatus — it is a hash of the *board
- * position and whose turn it is*, which is what makes transpositions collide.
+ * Combine placed pieces and any active seat, skipping center rings and derived interference flags.
+ *
+ * @param state - Position whose board and turn to read.
+ * @returns Lowercase hexadecimal position key. Pattern, history and draw counters are excluded.
  */
 export function computeZobristHash(state: FinityGameState): string {
     let h = 0n;

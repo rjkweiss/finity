@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# Finity RL: imitation learning from Medium, end to end, in one command.
-#
-#   1. play Medium against Medium, Easy and weighted random, saving every game (4 processes in parallel)
-#   2. turn the games into training examples, keeping only Medium's moves
-#   3. check the dataset
-#   4. train the network to copy Medium, and measure it against random, Easy and Medium
-#   5. zip the results to send back
-#
-# Run from the repo root with the .venv active and the Mac plugged in:
-#     caffeinate -i bash tools/rl/run_imitation.sh
-# About 40 minutes (estimate: about 30 for the games, the rest for export, training and evaluation), and about
-# 0.4 GB in data/imitation/ (keep that folder out of git). Safe to stop and start again: finished steps are
-# skipped. Sizes can be changed:  GAMES_MM=1000 GAMES_ME=500 GAMES_MW=500 SHARDS=4 bash tools/rl/run_imitation.sh
+# Generate Medium matches, export teacher decisions and train a behavior-cloned policy. Partial game
+# directories are replaced.
+# Run from the repository root. Check tools/rl/README.md and the output paths before starting.
 
 set -u -o pipefail
 GAMES_MM="${GAMES_MM:-2000}"
@@ -22,9 +12,22 @@ ROOT=data/imitation
 DATA="$ROOT/medium-v1"
 RUN=bc-medium-v1
 mkdir -p "$ROOT/records" runs
+
+# Print a timestamped progress heading.
+# Arguments: $1 identifies the current stage.
+# Returns: Exit status of the final echo.
 step() { echo; echo "=== $(date '+%H:%M:%S')  $1"; }
+
+# Count JSON record filenames directly in one directory.
+# Arguments: $1 is the record directory.
+# Returns: Prints the count and tolerates an empty or missing directory.
 count() { ls "$1" 2>/dev/null | grep -c '\.json$' || true; }
 
+# Skip a complete dataset or replace its partial records and launch sharded matches.
+# Arguments: $1 names the dataset, $2 and $3 are agent specs, $4 is the game count and $5 is the
+#   seed.
+# Returns: Zero on normal completion even when fewer records than requested were written. Inspect
+#   the shard logs.
 play() {   # play NAME SPEC_A SPEC_B GAMES SEED
     local name=$1 a=$2 b=$3 games=$4 seed=$5 dir="$ROOT/records/$1"
     if [ "$(count "$dir")" -ge "$games" ]; then

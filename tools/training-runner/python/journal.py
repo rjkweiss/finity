@@ -1,6 +1,6 @@
 """
-Combine completed Finity learning rounds as Markdown,
-using only recorded results.
+Assemble an offline Markdown training journal from completed cycles and
+verified artifacts.
 """
 
 import argparse
@@ -11,22 +11,61 @@ from pathlib import Path
 
 
 def read(path):
+    """
+    Decode a UTF-8 JSON artifact.
+    Args:
+        path: Input path.
+    Returns:
+        Parsed JSON content.
+    """
     return json.loads(path.read_text(encoding="utf8"))
 
 
 def fingerprint(path):
+    """
+    Identify the exact model file used by a run.
+    Args:
+        path: File to fingerprint.
+    Returns:
+        Hexadecimal SHA-256 digest.
+    """
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def percent(x):
+    """
+    Format a fractional metric for a report.
+    Args:
+        x: Fraction or None.
+    Returns:
+        One-decimal percentage or a dash when missing.
+    """
     return "—" if x is None else f"{x:.1%}"
 
 
 def count(n, noun, plural=None):
+    """
+    Choose the grammatical number for a reported count.
+    Args:
+        n: Count to display.
+        noun: Singular noun.
+        plural: Optional irregular plural.
+    Returns:
+        Grouped count followed by the selected noun.
+    """
     return f"{n:,} {noun if n == 1 else plural or noun + 's'}"
 
 
 def comparison_lines(report):
+    """
+    Render a completed evaluation's recorded results.
+    Args:
+        report: Parsed comparison report.
+    Returns:
+        Markdown lines describing the comparison.
+    Raises:
+        ValueError: The comparison is incomplete.
+    """
     if not report["completed"]:
         raise ValueError("Comparison is incomplete")
     lines = [
@@ -64,6 +103,17 @@ def comparison_lines(report):
 
 
 def describe(out):
+    """
+    Verify the parent, selected epoch and any comparison before
+    summarizing a cycle.
+    Args:
+        out: Training cycle output directory.
+    Returns:
+        Markdown narrative for one completed round.
+    Raises:
+        ValueError: Required training history is absent or inconsistent
+        with the models.
+    """
     config = read(out / "cycle.json")
     a = config["args"]
     train = read(out / "fresh.json")
@@ -172,6 +222,13 @@ def describe(out):
         if expected != fingerprint(candidate):
 
             def inference(path):
+                """
+                Ignore model labels when comparing inference contents.
+                Args:
+                    path: Model JSON file.
+                Returns:
+                    Parameters used for inference.
+                """
                 data = read(path)
                 data.pop("name", None)
                 return data
@@ -216,6 +273,13 @@ def describe(out):
 
 
 def journal(rounds):
+    """
+    Combine round descriptions in the given order.
+    Args:
+        rounds: Completed cycle directories.
+    Returns:
+        Markdown document including its title.
+    """
     return (
         "# Finity training record\n\n"
         + "\n\n".join(map(describe, rounds))
@@ -224,6 +288,13 @@ def journal(rounds):
 
 
 def save_round(out):
+    """
+    Write round.md if absent and preserve an existing report.
+    Args:
+        out: Completed cycle directory.
+    Returns:
+        None.
+    """
     path = out / "round.md"
     data = journal([out])
     if path.exists():

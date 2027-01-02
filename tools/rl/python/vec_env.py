@@ -1,22 +1,9 @@
 """
-Finity RL - several environments in parallel.
-
-One FinityEnvClient is one Node process. FinityVecEnv owns N of them and
-steps them together: it writes every request first, then reads every reply,
-so the Node processes (and their Easy/Medium opponents) run at the same time
-on different cores. Two ways to drive it:
-
-    - training: reset() and step(actions). A finished episode is replaced at
-        once by the next one, so the batch always has N rows (fixed shapes,
-        which matters on MPS). The finished episode's last observation is kept
-        in infos[i]["final_obs"].
-    - evaluation: reset_envs() and step_envs() address chosen environments by
-        index and never auto-reset, so a caller can hand out its own
-        seeds and seats.
-
-Each environment gets its own seed stream (base_seed + i), so the
-N environments play different games while the whole set stays reproducible
-from base_seed.
+Batch requests across independent Node processes with explicit evaluation
+resets and automatic training resets.
+Training steps replace completed rows immediately. Read final_obs from the
+corresponding info entry before bootstrapping a truncation.
+Evaluation steps leave resets to the caller.
 """
 from __future__ import annotations
 
@@ -31,6 +18,10 @@ logger = logging.getLogger(__name__)
 
 
 class FinityVecEnv:
+    """
+    Manage multiple duel clients and preserve environment order
+    across batched requests.
+    """
     def __init__(
         self,
         n_envs: int,
@@ -39,10 +30,28 @@ class FinityVecEnv:
         base_seed: int = 0,
         cwd: str | None = None,
     ):
+        """
+        Launch independent environment processes and cache shared dimensions.
+        Args:
+            n_envs: Number of clients to start.
+            command: Node environment server command.
+            config: Environment settings copied for each client.
+            base_seed: Starting seed for independent streams.
+            cwd: Working directory for subprocesses.
+        Returns:
+            None.
+        """
         self.n = n_envs
         base = dict(config or {})
 
         def make(i: int) -> FinityEnvClient:
+            """
+            Start an individually seeded client.
+            Args:
+                i: Zero-based environment index.
+            Returns:
+                Initialized FinityEnvClient.
+            """
             cfg = dict(base)
             cfg["seed"] = int(base_seed) + i
             return FinityEnvClient(command, cfg, cwd)
@@ -74,8 +83,14 @@ class FinityVecEnv:
         opponents: Sequence[str | None] | None = None,
     ):
         """
-        Reset the chosen environments; returns [(obs, info), ...] in the
-        same order.
+        Send all selected resets before reading their replies.
+        Args:
+            indices: Client indices to reset.
+            seeds: Optional seeds aligned with indices.
+            seats: Optional learner seats aligned with indices.
+            opponents: Optional opponent profiles aligned with indices.
+        Returns:
+            Observation and metadata pairs in the requested order.
         """
         for k, i in enumerate(indices):
             self.clients[i].send_reset(
@@ -87,9 +102,13 @@ class FinityVecEnv:
 
     def step_envs(self, indices: Sequence[int], actions: Sequence[int]):
         """
-        Step the chosen environments;
-        returns [(obs, reward, terminated, truncated, info), ...].
-        No auto-reset.
+        Advance selected clients without automatic resets.
+        Args:
+            indices: Client indices to step.
+            actions: One legal action ID per supplied index.
+        Returns:
+            Observation, reward, termination, truncation and metadata
+            tuples in request order.
         """
         for i, a in zip(indices, actions):
             self.clients[i].send_step(int(a))
@@ -98,8 +117,9 @@ class FinityVecEnv:
     # ----------------- all environments (training) ------------------------- #
     def reset(self):
         """
-        Reset every environment from its own stream.
-        Returns obs (n, obs_dim), masks (n, actions).
+        Start a new episode in every client.
+        Returns:
+            Batched observations and Boolean legal masks.
         """
         results = self.reset_envs(range(self.n))
         obs = np.stack([r[0] for r in results]).astype(np.float32, copy=False)
@@ -108,12 +128,14 @@ class FinityVecEnv:
 
     def step(self, actions: Sequence[int]):
         """
-        Step every environment once and auto-reset the finished ones.
-
-        Returns obs, rewards, terminated, truncated, masks, infos. For a
-        finished environment, obs and masks already belong to its NEXT episode,
-        and infos[i]["final_obs"] holds the observation the finished episode
-        ended on.
+        Advance every environment and replace terminal rows with fresh episode
+        inputs.
+        Args:
+            actions: One action ID per client in environment order.
+        Returns:
+            Observations, rewards, two end flags, masks and metadata.
+            Completed rows retain
+            final_obs and next_info.
         """
         results = self.step_envs(range(self.n), actions)
         obs = np.empty((self.n, self.obs_dim), dtype=np.float32)
@@ -140,6 +162,11 @@ class FinityVecEnv:
         return obs, rewards, terminated, truncated, masks, infos
 
     def close(self) -> None:
+        """
+        Attempt to shut down every client even if one fails.
+        Returns:
+            None.
+        """
         for c in self.clients:
             try:
                 c.close()
@@ -150,7 +177,19 @@ class FinityVecEnv:
         self.clients = []
 
     def __enter__(self):
+        """
+        Enter a managed group of environment processes.
+        Returns:
+            This vector environment.
+        """
         return self
 
     def __exit__(self, *exc):
+        """
+        Close all clients on context exit.
+        Args:
+            *exc: Exception type, value and traceback, or three None values.
+        Returns:
+            None, allowing any exception to propagate.
+        """
         self.close()

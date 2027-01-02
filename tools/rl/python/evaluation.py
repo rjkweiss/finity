@@ -1,23 +1,8 @@
 """
-Finity RL - paired-seat evaluation of a policy.
-
-Plays `pairs` games, each pair being the same seed (same cone pattern, same
-opponent randomness) once from each seat, which is how tools/selfplay balances
-pattern luck and first-move advantage. The policy is any function
-`act_fn(obs, masks) -> actions` on numpy arrays, so this file needs no
-PyTorch and can be tested with a stand-in policy.
-
-Batches given to act_fn ALWAYS have n_envs rows: environments with no game to
-play are padded (zero observation, one legal action). On MPS every new tensor
-shape compiles a new kernel and the cache never shrinks, so a batch whose
-height changed as games finished would slowly eat unified memory.
-
-Scoring: a win is 1, a draw is 0.5, a loss is 0. A game voided by repetition
-and a game cut at the move cap also count 0.5 here (selfplay.ts treats the
-first as "both lose" and grades the second by moves-to-win), so a score from
-this file is close to, but not identical with, a selfplay score when games are
-not won. Training reward is separate (repetition is -1 there).
+Measure policy performance in matched-seed games with each learner seat and
+report outcome counts and uncertainty.
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -37,10 +22,25 @@ def evaluate_paired(
     seed0: int = 10_000,
     max_batches: int = 100_000,
 ) -> dict:
+    """
+    Run each seed from both seats. Draws, repetitions and move caps earn
+    half a point.
+    Args:
+        vec_env: Vector environment used to schedule active games.
+        act_fn: Policy mapping padded observations and masks to action IDs.
+        opponent: Environment opponent profile.
+        pairs: Number of seeds, each used twice.
+        seed0: First seed in the consecutive evaluation range.
+        max_batches: Maximum action batches allowed before stopping.
+    Returns:
+        Outcome counts, seat scores, aggregate score, interval estimate
+        and game lengths.
+    Raises:
+        RuntimeError: The batch limit expires before the requested
+        evaluation finishes.
+    """
     jobs = [
-        (seed0 + p, seat)
-        for p in range(pairs)
-        for seat in ("cyan", "yellow")
+        (seed0 + p, seat) for p in range(pairs) for seat in ("cyan", "yellow")
     ]
     n = vec_env.n
     obs = np.zeros((n, vec_env.obs_dim), dtype=np.float32)
@@ -53,6 +53,14 @@ def evaluate_paired(
     plies: list[int] = []
 
     def record(info: dict, truncated: bool) -> None:
+        """
+        Accumulate an episode's result, seat score and length.
+        Args:
+            info: Final environment metadata.
+            truncated: Whether only the move cap ended the episode.
+        Returns:
+            None.
+        """
         outcome, reason = info["outcome"], info["endReason"]
         if reason == "repetition":
             tally["repetition"] += 1

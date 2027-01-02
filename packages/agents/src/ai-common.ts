@@ -1,7 +1,7 @@
-// Shared primitives for the built-in AI agents (random, minimax, MCTS).
-// Deliberately self-contained: the agents package must not import from the
-// client, so the move-categorization logic here mirrors the client's
-// moveInputHandler categories rather than importing them.
+/**
+ * @file Classify actions and provide shared random selection and cancellation checks for player
+ * agents.
+ */
 
 import type { MoveAction } from "@finity/engine";
 import { MoveAbortedError, type AbortReason, type MoveContext } from "./interface";
@@ -19,8 +19,10 @@ export type MoveCategory =
     | 'remove';
 
 /**
- * Coarse category for a move, keyed on the piece discriminant
- * matching the reconciliation done in the client's moveInputHandler
+ * Group moves for sampling and statistics.
+ *
+ * @param move - Engine action to classify.
+ * @returns A piece category, with a separate category for reversals and a common one for removals.
  */
 export function moveCategory(move: MoveAction): MoveCategory {
     if (move.type === 'remove') return 'remove';
@@ -60,12 +62,21 @@ export const DEFAULT_CATEGORY_WEIGHTS: CategoryWeights = {
 // -------------------------------------------------------------------------
 // RNG — injectable so agents/tests can be made deterministic.
 // -------------------------------------------------------------------------
+
+/**
+ * Draw the next random fraction.
+ *
+ * @returns A number in [0, 1).
+ */
 export type Rng = () => number;  // returns [0, 1)
 
 export const defaultRng: Rng = Math.random;
 
 /**
- * Mulberry32 - small, seedable PRNG for reproducible agents / tests
+ * Create a repeatable Mulberry32 stream.
+ *
+ * @param seed - Initial state coerced to an unsigned 32-bit integer.
+ * @returns A stateful function that advances the sequence on every call.
  */
 export function seededRng(seed: number): Rng {
     let a = seed >>> 0;
@@ -79,7 +90,12 @@ export function seededRng(seed: number): Rng {
 }
 
 /**
- * Pick one item by weight. Assumes at least one item and non-negative weights
+ * Sample by nonnegative weight, using a uniform draw if the total is zero.
+ *
+ * @param items - Nonempty population in sampling order.
+ * @param weightOf - Per-item weight function. Negative weights count as zero.
+ * @param rng - Source of fractions in [0, 1).
+ * @returns One selected item.
  */
 export function weightedPick<T>(items: T[], weightOf: (item: T) => number, rng: Rng): T {
     let total = 0;
@@ -98,7 +114,11 @@ export function weightedPick<T>(items: T[], weightOf: (item: T) => number, rng: 
 // Abort / deadline plumbing
 // -------------------------------------------------------------------------
 /**
- * Throw MoveAbortedError if the orchestrator has cancelled this move
+ * Check the current move's cancellation signal.
+ *
+ * @param ctx - Move context supplied by the orchestrator.
+ * @returns No value.
+ * @throws MoveAbortedError carrying the signal reason when cancelled.
  */
 export function throwIfAborted(ctx: MoveContext): void {
     if (ctx.signal.aborted) {

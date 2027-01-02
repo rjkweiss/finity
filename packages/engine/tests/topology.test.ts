@@ -13,7 +13,6 @@ import {
   SLOT_NEIGHBORS,
   SLOT_TO_STATIONS,
   getSlotInterferences,
-  getSlotNeighbors,
   buildTopology,
 } from '../src/topology';
 import type { StationName } from '../src/types';
@@ -68,7 +67,7 @@ describe('Station naming mappings', () => {
     expect(toStationName(6)).toBe('NW');
 
     // From name (passthrough)
-    expect(toStationName('NE' as any)).toBe('NE');
+    expect(toStationName('NE')).toBe('NE');
   });
 
   it('toCoord converts compass name to coordinate', () => {

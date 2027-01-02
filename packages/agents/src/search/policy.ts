@@ -1,3 +1,8 @@
+/**
+ * @file Assign move priorities from route demand, threats and interference, and confirm immediate
+ * wins with the engine.
+ */
+
 import {
     applyMove, getSlotInterferences, legalMoves, SLOT_TO_STATIONS, STATION_SLOTS,
 } from '@finity/engine';
@@ -21,6 +26,14 @@ interface Interest {
     needRing: Float32Array;
     reserve: Float32Array;
 }
+
+/**
+ * Weight route requirements by their cost relative to the cheapest plan.
+ *
+ * @param e - Evaluation of the current position.
+ * @param a - Seat whose plans supply the weights.
+ * @returns Normalized crossing usage, ring needs and channel demand.
+ */
 function interests(e: Evaluation, a: Assessment): Interest {
     const use = new Float32Array(96);
     const needRing = new Float32Array(13);
@@ -47,21 +60,52 @@ function interests(e: Evaluation, a: Assessment): Interest {
     }
     return { use, needRing, reserve };
 }
+
+/**
+ * Inspect the precomputed finish masks.
+ *
+ * @param a - Seat assessment to screen.
+ * @returns True if a base, ring or arrow could complete a route.
+ */
 export function canFinish(a: Assessment): boolean {
     return !!a.finishBases || !!a.finishRings || a.finishArrows.includes(1);
 }
+
+/**
+ * Test a proposed placement against the player's finish masks.
+ *
+ * @param a - Seat assessment.
+ * @param m - Legal move to screen.
+ * @returns True for a potential finish requiring engine verification.
+ */
 export function candidateWin(a: Assessment, m: MoveAction): boolean {
     const x = m.pieceToAdd;
     if (x?.type === 'ring') return !!(a.finishRings & (1 << index[m.station!]));
     if (x?.type === 'arrow') return !!a.finishArrows[kind(x.fromStation, x.toStation, x.color)];
     return x?.type === 'basePost' && !!(a.finishBases & (1 << index[x.toStation]));
 }
-/** A move can finish more than one route. First new finisher, not inclusion, is the objective. */
+
+/**
+ * Check who earned the first new place, excluding repetition endings.
+ *
+ * @param before - Pre-move state.
+ * @param after - Result returned by applyMove.
+ * @returns True if the acting player secured that place.
+ */
 export function winsNext(before: FinityGameState, after: FinityGameState) {
     // The engine can void a position after appending a multiplayer finish.
     return after.endReason !== 'repetition' &&
         after.winners[before.winners.length] === before.config.playerColors[before.turnIndex];
 }
+
+/**
+ * Verify plausible winning actions in candidate order.
+ *
+ * @param e - Evaluation of the current position.
+ * @param moves - Optional legal list, generated on demand when omitted.
+ * @param check - Budget check that can interrupt the search.
+ * @returns First verified next-place win, or undefined if none is found.
+ */
 export function findWin(e: Evaluation, moves?: MoveAction[], check?: () => void): MoveAction | undefined {
     const s = e.position.state;
     const a = e.seats[s.turnIndex];
@@ -74,10 +118,13 @@ export function findWin(e: Evaluation, moves?: MoveAction[], check?: () => void)
         if (winsNext(s, applyMove(s, move))) return move;
     }
 }
+
 /**
- * Compute priors in one pass over the engine's legal list. Precompute the
- * marginal value of an arrow, its counter-arrow and the channel it consumes.
- * This lets search order hundreds of choices without cloning every child.
+ * Compute priors for legal actions without constructing every child.
+ *
+ * @param e - Evaluation of the current position.
+ * @param moves - Candidate legal moves, defaulting to the full engine list.
+ * @returns Scored choices in priority order.
  */
 export function order(e: Evaluation, moves?: MoveAction[]): Choice[] {
     const { state: s, present, free, arrowCount, controller } = e.position;
@@ -130,11 +177,24 @@ export function order(e: Evaluation, moves?: MoveAction[]): Choice[] {
             if (a.finishRings & (1 << i)) danger[i] = 1;
         }
     }
-    // Slot interference matters even when placing a bridge on an unrelated pair.
+
+    /**
+     * Price denial of a channel, including urgent last-slot demand.
+     *
+     * @param slot - Board slot ID.
+     * @returns Denial score for the station pair.
+     */
     const channel = (slot: number) => {
         const pair = Math.floor(slot / 3);
         return denial[pair] + (urgent[pair] && free[pair] === 1 ? 4 : 0);
     };
+
+    /**
+     * Sum denial scores for open channels that this slot would block.
+     *
+     * @param slot - Proposed placement slot ID.
+     * @returns Total value of adjacent interference.
+     */
     function interference(slot: number) {
         let score = 0;
         for (const id of getSlotInterferences(slot)) {
@@ -143,8 +203,13 @@ export function order(e: Evaluation, moves?: MoveAction[]): Choice[] {
         }
         return score;
     }
-    // Price both ends of a relocation. Lifting a useful blocker to play
-    // another is often much less effective than moving one from a blocked slot.
+
+    /**
+     * Score early blocking pressure on opposing bases or controlled stations.
+     *
+     * @param slot - Source or destination slot of a blocker.
+     * @returns Blocker preference, zero on ineligible channels.
+     */
     function pressure(slot: number) {
         if (arrowCount >= 20 || s.board.slots[slot].blocked) return 0;
         const pair = Math.floor(slot / 3);

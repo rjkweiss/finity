@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
+    "jsx": "react-jsx",
     "moduleResolution": "bundler",
     "strict": true,
     "esModuleInterop": true,
@@ -12,4 +13,5 @@
     "declarationMap": true,
     "sourceMap": true
   },
+  "exclude": ["**/node_modules", "**/dist", "**/.vite", "**/.venv", "**/coverage"]
 }

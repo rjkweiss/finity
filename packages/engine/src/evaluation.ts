@@ -1,18 +1,11 @@
 /**
- * Finity Game Engine — Evaluation Heuristics
- *
- * Pure functions that score a position for a given color. Used as the leaf
- * evaluation in Minimax (2-player) and as the rollout/biasing signal in MCTS
- * (3-4 player). Higher is better for `color`.
- *
- * Five of these measure offense (how much you've built / reach / control);
- * `orphanVulnerability` is the lone defensive term — it measures fragility,
- * i.e. how easily an opponent could orphan your supported rings.
+ * @file Measure reach, support, control and threats for the engine's configurable single-player
+ * heuristic.
  */
 
 import type { FinityGameState, PlayerColor, StationName } from "./types";
 import { getAllArrows, occupiesHighPoint, stationControlledBy, ringCount } from "./engine";
-import { analyzePaths, basePostStation, orphanExposure, reachableStationCount, reachableStations } from "./path-analyzer";
+import { analyzePaths, orphanExposure, reachableStationCount, reachableStations } from "./path-analyzer";
 import { STATION_SLOTS } from "./topology";
 import { layeredPlan, UNREACHABLE } from "./layered";
 
@@ -21,8 +14,11 @@ import { layeredPlan, UNREACHABLE } from "./layered";
 // =============================================================
 
 /**
- * Longest path through the arrow/bridge network from the base post, ignoring
- * ring support. Measures raw reach of the arrow structure you can travel.
+ * Measure raw reach along the pattern without checking rings.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Maximum station count including the starting station, or zero for no path.
  */
 export const longestBridgePath = (
     state: FinityGameState,
@@ -39,8 +35,11 @@ export const longestBridgePath = (
 // =============================================================
 
 /**
- * Longest legal (ring-supported) path from the base post. This is the metric
- * closest to "progress toward victory" since a full path must be supported.
+ * Measure progress along a ring-supported path.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Maximum legal path length in stations, including the origin.
  */
 export const longestSupportedPath = (
     state: FinityGameState,
@@ -60,7 +59,13 @@ export { reachableStationCount } from "./path-analyzer";
 // 4. Controlled station count (offense)
 // =============================================================
 
-/** How many stations the color holds the high point on (base post or topmost ring). */
+/**
+ * Count the high points owned by the player.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of stations controlled by a base or innermost ring.
+ */
 export const controlledStationCount = (
     state: FinityGameState,
     color: PlayerColor
@@ -78,9 +83,11 @@ export const controlledStationCount = (
 // =============================================================
 
 /**
- * Bridges where color holds both endpoints' high points. arrow-connected station
- * pairs the color fully owns. Rewards consolidated, hard-to-contest structure
- * rather than scattered single-station presence.
+ * Reward bridges between two controlled stations.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of arrows whose two endpoints the player controls.
  */
 export const stationPairStrength = (
     state: FinityGameState,
@@ -100,15 +107,11 @@ export const stationPairStrength = (
 // =============================================================
 
 /**
- * How many of the color's supported ring-stations a SINGLE opponent arrow
- * removal could orphan. These are effectively the articulation arrows of the
- * color's support graph: cut one, and a ring-bearing station drops out of the
- * legal-path set and its rings would be cleared.
+ * Measure fragile support in the player's arrow network.
  *
- * Returns a distinct count of exposed stations (not exposures), so a station
- * cuttable by several arrows still counts once. HIGHER IS WORSE for `color`;
- * weight it negatively in the combined score (see `evaluate`).
- *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of distinct ring stations exposed to a single cut.
  */
 export const orphanVulnerability = (state: FinityGameState, color: PlayerColor): number => {
     return orphanExposure(state, color);
@@ -118,6 +121,13 @@ export const orphanVulnerability = (state: FinityGameState, color: PlayerColor):
 // Combined evaluation
 // =============================================================
 
+/**
+ * Count available slots on each directed connection from reachable stations.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Counts of connections with no open slots and with at least two open slots.
+ */
 const channelCounts = (
     state: FinityGameState,
     color: PlayerColor
@@ -150,11 +160,21 @@ const channelCounts = (
 };
 
 /**
- * Directions out of your reachable set that can no longer be built in
+ * Count connections with no space to build from reachable stations.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of directed connections whose slots are all occupied or blocked.
  */
 export const closedChannels = (state: FinityGameState, color: PlayerColor): number => channelCounts(state, color).closed;
 
-/** Directions with redundant capacity - not closable in one opponent move */
+/**
+ * Measure spare capacity around the reachable network.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of directed connections with at least two free slots.
+ */
 export const channelRedundancy = (
     state: FinityGameState,
     color: PlayerColor
@@ -175,12 +195,26 @@ export const channelRedundancy = (
  */
 const PROGRESS_SCALE = 6;
 
+/**
+ * Map the layered planner's remaining cost to a bounded score.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Zero for an unreachable goal, otherwise six divided by the sum of six and the estimated
+ *   cost.
+ */
 export const progress = (state: FinityGameState, color: PlayerColor): number => {
     const m = layeredPlan(state, color).movesToWin;
     return m === UNREACHABLE ? 0 : PROGRESS_SCALE / (PROGRESS_SCALE + m);
 };
 
-/** Rings still needed along the cheapest route. Higher is worse. */
+/**
+ * Read the missing ring cost of the cheapest layered plan.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Estimated number of rings still needed on that route.
+ */
 export const ringDeficit = (state: FinityGameState, color: PlayerColor): number =>
     layeredPlan(state, color).ringDeficit;
 
@@ -190,18 +224,21 @@ export const ringDeficit = (state: FinityGameState, color: PlayerColor): number 
 // =============================================================
 
 /**
- * the number of rings a player has on the board is a good indication of
- * who is winning. Includes the ring each player starts with on the centre,
- * matching the engine's ringCount and the seven-ring victory threshold.
+ * Count the player's total ring inventory in play.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of placed rings, including any at the center.
  */
 export const ringsOnBoard = (state: FinityGameState, color: PlayerColor): number =>
     ringCount(state, color);
 
 /**
- * rings spread over many stations are a stronger offence, and a bigger
- * threat, than the same rings stacked on a few. Counts distinct stations
- * holding at least one of the player's rings, not counting the centre: every
- * player starts with a ring there, so it says nothing about threat.
+ * Measure how widely a player's rings are distributed.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of distinct non-center stations with at least one owned ring.
  */
 export const ringSpread = (state: FinityGameState, color: PlayerColor): number => {
     let n = 0;
@@ -218,16 +255,13 @@ export const ringSpread = (state: FinityGameState, color: PlayerColor): number =
 // =============================================================
 
 /**
- * Could `color` move its base post to `station` next turn?
+ * Check ordinary relocation by inspecting the destination and matching first arrows.
  *
- * The engine's rule (possible-moves canMoveBasePost): the station has no base
- * post, is not the centre, and a path starting there reaches a station holding
- * one of the player's rings. The starting station counts as reached, and every
- * legal path's first step must land on a station the player has a ring on. So
- * this is exactly: the station itself holds one of the player's rings, or an
- * arrow of the pattern's first colour leads from it to a neighbour (not the
- * centre) that does. A handful of lookups, where the engine's version
- * enumerates paths; a test checks the two agree on thousands of positions.
+ * @param state - Current game position.
+ * @param color - Owner of the moving base.
+ * @param station - Proposed non-center destination.
+ * @param outArrows - Optional outgoing-arrow index for this position.
+ * @returns True if the unoccupied base location can reach an owned ring.
  */
 export const canRelocateBasePost = (
     state: FinityGameState,
@@ -256,6 +290,12 @@ export const canRelocateBasePost = (
     return false;
 };
 
+/**
+ * Group placed arrows by their origin.
+ *
+ * @param state - Current game position.
+ * @returns Destination and color lists keyed by station.
+ */
 const outArrowIndex = (state: FinityGameState) => {
     const index = new Map<StationName, Array<{ to: StationName; color: string }>>();
     for (const a of getAllArrows(state)) {
@@ -268,12 +308,11 @@ const outArrowIndex = (state: FinityGameState) => {
 };
 
 /**
- * check every base post move the opponent could make, and prejudice
- * highly against letting them land on a station you control — a base post
- * takes the high point, so it would capture the station.
+ * Find controlled high points vulnerable to an opponent's relocation.
  *
- * Counts stations whose high point is `color`'s that some opponent could
- * relocate onto next turn. Higher is worse.
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of controlled stations at least one non-winning opponent could
  */
 export const baseThreatsAgainst = (state: FinityGameState, color: PlayerColor): number => {
     const arrows = outArrowIndex(state);
@@ -288,8 +327,11 @@ export const baseThreatsAgainst = (state: FinityGameState, color: PlayerColor): 
 };
 
 /**
- * The same threat in the other direction: base post moves as a form of
- * attack. Counts opponent-controlled stations `color` could relocate onto.
+ * Find high points the player could take by relocating.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @returns Number of opposing stations that admit the player's base.
  */
 export const baseThreatsBy = (state: FinityGameState, color: PlayerColor): number => {
     const arrows = outArrowIndex(state);
@@ -338,9 +380,12 @@ export const DEFAULT_WEIGHTS: EvalWeights = {
 };
 
 /**
- * One-sided positional score for `color` (higher = better for color).
- * For 2-player Minimax, the usual driver is `evaluate(state, me) -
- * evaluate(state, opponent)`; this keeps the term computation in one place.
+ * Combine the enabled positional features from one player's perspective.
+ *
+ * @param state - Current game position.
+ * @param color - Player whose position to score.
+ * @param weights - Coefficients for the heuristic features. Defaults to DEFAULT_WEIGHTS.
+ * @returns Weighted score, with larger values favoring the player.
  */
 export const evaluate = (
     state: FinityGameState,

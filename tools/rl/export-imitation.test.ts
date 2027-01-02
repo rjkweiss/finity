@@ -30,7 +30,10 @@ async function recordGame(seed: number): Promise<GameRecord> {
     return {
         version: 1, gameId: `g${seed}`, timestamp: 0, config: initial.config, pathPattern: initial.pathPattern,
         initialState: initial, agents: AGENTS, moves,
-        result: s.playStatus === 'over' ? { winners: s.winners, reason: (s.endReason ?? 'path_complete') as any } : null,
+        result: s.playStatus === 'over' ? {
+            winners: s.winners, finalState: s, totalMoves: moves.length, durationMs: 0,
+            reason: s.endReason === 'simultaneous_completion' ? 'path_complete' : s.endReason ?? 'path_complete',
+        } : null,
     } as GameRecord;
 }
 

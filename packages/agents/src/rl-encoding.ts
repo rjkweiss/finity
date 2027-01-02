@@ -1,30 +1,9 @@
 /**
- * Finity RL — Board layout, observation encoder and action encoder
+ * @file Map engine observations and legal moves to the versioned flat representation shared by the
+ * two-player RL tools.
  *
- * The one place that decides how a FinityGameState becomes numbers for a
- * learner and how a MoveAction becomes an action index. Everything else in
- * tools/rl (the environment, the stdio server, the Python client) reads its
- * sizes from here, so there is a single source of truth.
- *
- * Design rules, each measured against the real engine (see docs/rl/design.md):
- *
- *  1. RAW BOARD ONLY. The observation uses no heuristic: no raceDistance, no
- *     evaluate(), no layeredPlan. Heuristics are the experimental variable of
- *     the study, so the baseline condition must not contain one. They enter
- *     later, as an optional extra feature block.
- *
- *  2. PERSPECTIVE-RELATIVE. Pieces are labelled "mine" / "theirs", never by
- *     colour, so one network can play either seat.
- *
- *  3. COMPACT PER BOARD SIZE. The 2-player board uses 9 of 13 stations and 48
- *     of the 72 slots. Indexing only active stations/slots gives a 448-wide
- *     action space instead of 674 (a third of which could never be legal).
- *
- *  4. ENCODE ONLY, NEVER DECODE. A MoveAction is turned into an index, but an
- *     index is turned back into a move by looking it up in the map of the
- *     CURRENT legal moves (legalActions). There is no second code path that
- *     could drift away from the move generator. Two legal moves sharing an
- *     index is a hard error, not a silent merge.
+ * Only active stations and slots occupy the flat layout. Resolve an ID through the current legal
+ * map. The observation encodes the board from the learner’s perspective.
  */
 
 import type { FinityGameState, MoveAction, PlayerColor, StationName } from '@finity/engine';
@@ -68,6 +47,12 @@ export interface BoardLayout {
 
 const LAYOUTS = new Map<number, BoardLayout>();
 
+/**
+ * Build a stable feature and action index space from the active topology.
+ *
+ * @param boardSize - Initial board size. The learned player uses size two.
+ * @returns Station and slot maps, block offsets and observation and action dimensions.
+ */
 export function makeLayout(boardSize: 2 | 3 | 4): BoardLayout {
     const cached = LAYOUTS.get(boardSize);
     if (cached) return cached;
@@ -114,7 +99,12 @@ export function makeLayout(boardSize: 2 | 3 | 4): BoardLayout {
     return layout;
 }
 
-/** Block offsets and widths of the observation vector, so a GNN can slice it without guessing. */
+/**
+ * Describe each input block and the matching action offsets.
+ *
+ * @param layout - Layout for the chosen topology.
+ * @returns Feature names, offsets, counts and block dimensions for external consumers.
+ */
 export function describeObservation(layout: BoardLayout) {
     const stationsLen = layout.stations.length * STATION_FEATURES;
     const slotsLen = layout.slots.length * SLOT_FEATURES;
@@ -149,10 +139,13 @@ export interface ObservationOptions {
 }
 
 /**
- * Encode `state` from `me`'s point of view. Every value is in [0, 1].
+ * Encode board occupancy, supplies, draw counters and pattern from one seat's perspective.
  *
- * "Theirs" lumps all opponents together, which is exact for 2 players and a
- * deliberate simplification for 3-4 (revisit when multiplayer RL starts).
+ * @param state - Current game position.
+ * @param me - Owner interpreted as the learner.
+ * @param layout - Layout matching this board.
+ * @param opts - Positive maximum game length used to scale the ply feature.
+ * @returns A new float vector in the layout's feature order.
  */
 export function encodeObservation(
     state: FinityGameState,
@@ -230,19 +223,14 @@ export function encodeObservation(
 // =============================================================
 
 /**
- * Flat action index of `move` for `color` in `state`. Layout of the index space
- * (n = active slots, p = placeable stations):
+ * Convert a candidate action to its flat policy ID.
  *
- *   ring         p        which station gets a ring (the size is forced by the stack)
- *   basePost     p        destination station (also covers teleport)
- *   arrow        4n       slot x colour x direction (a bridge in the slot's pair order or reversed)
- *   reverse      n        slot whose bridge is flipped
- *   arrowRemove  n        slot whose bridge is removed
- *   blockerRemove n       slot whose opponent blocker is removed
- *   blockerMove  2n       which of my blockers (rank by slot id) x destination slot
- *
- * Throws on a move it cannot place, so a rules change that adds a move type
- * fails loudly here instead of training on a corrupted action space.
+ * @param layout - Action blocks for the current board.
+ * @param state - Pre-move state used to order the player's blockers.
+ * @param color - Acting player.
+ * @param move - Candidate engine action.
+ * @returns Action ID for this state and seat.
+ * @throws If a piece, station, slot or source blocker cannot be represented.
  */
 export function encodeMove(
     layout: BoardLayout,
@@ -251,6 +239,14 @@ export function encodeMove(
     move: MoveAction,
 ): number {
     const { offsets, slotIndex, placeableIndex } = layout;
+
+    /**
+     * Convert a physical slot to a compact feature index.
+     *
+     * @param id - Physical slot ID.
+     * @returns Zero-based position among active slots.
+     * @throws If the slot is absent from this board.
+     */
     const slotAt = (id: number): number => {
         const i = slotIndex.get(id);
         if (i === undefined) throw new Error(`slot ${id} is not on the ${layout.boardSize}-player board`);
@@ -306,8 +302,13 @@ export interface LegalActions {
 }
 
 /**
- * The legal moves of `color` as action indices. Uses legalMoves (not
- * possibleMoves), so the no-immediate-undo rule is part of the mask.
+ * Encode every legal action and reject collisions.
+ *
+ * @param layout - Layout matching the current board.
+ * @param state - Current game position.
+ * @param color - Player whose action mask to build.
+ * @returns Sorted action IDs and a map from each ID to its engine move.
+ * @throws If an ID is outside the layout or represents two moves.
  */
 export function legalActions(layout: BoardLayout, state: FinityGameState, color: PlayerColor): LegalActions {
     const byIndex = new Map<number, MoveAction>();

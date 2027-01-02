@@ -1,6 +1,7 @@
-// Message contract between WorkerSearchAgent (main thread) and search.worker.ts.
-// Everything crossing the boundary is plain JSON — FinityGameState and MoveAction
-// are structured-clone safe by construction (they round-trip through GameRecords).
+/**
+ * @file Define structured messages and request identifiers shared by search workers and their
+ * browser callers.
+ */
 
 import type { FinityGameState, MoveAction, PlayerColor } from '@finity/engine';
 import type { Difficulty, Inspection } from '@finity/agents';

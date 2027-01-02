@@ -1,6 +1,6 @@
 """
-Fit Monte Carlo returns and search recommendations.
-All checkpoints stay offline.
+Fit station graph values and action predictions from offline game returns
+and search recommendations.
 """
 
 import argparse
@@ -17,6 +17,16 @@ from network import Batch, StationNet, dataset
 
 
 def objective(model, b, coefficient, targets=None):
+    """
+    Combine end-weighted seat prediction loss and supervised move loss.
+    Args:
+        model: Trainable station network.
+        b: Decoded training batch.
+        coefficient: Multiplier for the policy term.
+        targets: Optional per-position value targets and action weights.
+    Returns:
+        Scalar differentiable training objective.
+    """
     value, logits = model(b)
     ce = F.cross_entropy(
         value,
@@ -41,6 +51,15 @@ def objective(model, b, coefficient, targets=None):
 
 @torch.no_grad()
 def evaluate(model, dev, batch):
+    """
+    Compare development predictions with race and uniform baselines.
+    Args:
+        model: Network switched to evaluation mode.
+        dev: Development feature matrix.
+        batch: Rows per forward pass.
+    Returns:
+        Value and action metrics by board size and across selected subsets.
+    """
     model.eval()
     measurements = []
     for lo in range(0, len(dev), batch):
@@ -76,9 +95,23 @@ def evaluate(model, dev, batch):
     x = torch.cat(measurements).numpy()
 
     def avg(y):
+        """
+        Aggregate prediction errors and legal-action accuracy.
+        Args:
+            y: Per-position measurements for the selected subset.
+        Returns:
+            Subset metrics including row count.
+        """
         p, f = y[y[:, 1] > 0], y[y[:, 2] > 0]
 
         def mean(a):
+            """
+            Average available measurements.
+            Args:
+                a: One metric's values.
+            Returns:
+                Numeric mean or None when the selection is empty.
+            """
             return float(a.mean()) if len(a) else None
 
         return {
@@ -109,8 +142,14 @@ def evaluate(model, dev, batch):
 @torch.no_grad()
 def reinforce(model, x, a):
     """
-    Fixed-parent forward-view TD(lambda) with clipped advantage targets.
-    Uses search targets weighted by the clipped advantage.
+    Compute fixed-parent temporal-difference targets and clip
+    advantage-based policy weights.
+    Args:
+        model: Reference network in evaluation mode.
+        x: Training examples ordered by episode and move number.
+        a: Batch, advantage and per-round trace parameters.
+    Returns:
+        Four seat targets and one action weight per row.
     """
     model.eval()
     targets = torch.zeros((len(x), 5))
@@ -143,6 +182,19 @@ def reinforce(model, x, a):
 
 
 def batch_stream(sets, copies, rng, batch, targets):
+    """
+    Shuffle examples from multiple memory maps according to their
+    sampling multiplicity.
+    Args:
+        sets: Dataset arrays to mix.
+        copies: Repeat count for each dataset.
+        rng: NumPy shuffle generator.
+        batch: Maximum number of examples per batch.
+        targets: Optional target matrix in original concatenation order.
+    Yields:
+        Decoded batch and aligned training targets, or None for the target
+        component when absent.
+    """
     # Sampling separate memory maps lets later iterations mix replay and new
     # games.
     start = np.cumsum([0] + [len(x) for x in sets])
@@ -167,8 +219,13 @@ def batch_stream(sets, copies, rng, batch, targets):
 
 def exclude_mixed(x):
     """
-    Drop whole episodes containing a non-search seat, including that seat's
-    value targets.
+    Drop entire episodes containing an unsupervised seat.
+    Args:
+        x: Exported position rows with episode IDs.
+    Returns:
+        Retained feature rows in source order.
+    Raises:
+        ValueError: Filtering removes all eligible episodes.
     """
     exclude = np.unique(x[x[:, 4] == 0, 7])
     if not len(exclude):
@@ -180,6 +237,12 @@ def exclude_mixed(x):
 
 
 def main():
+    """
+    Train and evaluate offline station networks, recording metrics and
+    candidate checkpoints.
+    Returns:
+        None.
+    """
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--train",

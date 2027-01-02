@@ -1,6 +1,6 @@
 """
-Audit a rotation schedule and quantify the first-place gap per seat,
-clustered by family.
+Check rotated match schedules and estimate first-place differences with
+pattern-family resampling.
 """
 
 import argparse
@@ -14,17 +14,36 @@ from statistics import mean, median
 
 
 def percentile(values, p):
+    """
+    Select the rounded rank in a sorted sample.
+    Args:
+        values: Nonempty sample.
+        p: Quantile from zero to one.
+    Returns:
+        Value at the requested rank.
+    """
     return sorted(values)[round((len(values) - 1) * p)]
 
 
 def canonical(p):
+    """
+    Express colors relative to the first indicator.
+    Args:
+        p: Indicator string.
+    Returns:
+        Pattern shared by a sequence and its color complement.
+    """
     return "".join("b" if token == p[0] else "w" for token in p)
 
 
 def browser_mix(families, trials):
     """
-    Adjust balanced coverage of patterns for the game's
-    actual draw from a 6+6 bag.
+    Weight pattern strata by draws of eight indicators from six of each color.
+    Args:
+        families: Family keys mapped to game-level challenger gaps.
+        trials: Bootstrap sample count when each stratum has enough families.
+    Returns:
+        Weighted rates and gap, or None when a stratum is missing.
     """
     strata = defaultdict(list)
     for p in sorted(families):
@@ -57,6 +76,11 @@ def browser_mix(families, trials):
         rng = random.Random(7123)
 
         def sample():
+            """
+            Resample families within each color-count stratum.
+            Returns:
+                One probability-weighted bootstrap gap.
+            """
             return sum(
                 mass[k] * sum(rng.choices(v, k=len(v))) / len(v)
                 for k, v in groups.items()
@@ -68,6 +92,17 @@ def browser_mix(families, trials):
 
 
 def describe(rows, hero, complete, trials):
+    """
+    Summarize games for one board size, with rotation and timing statistics.
+    Args:
+        rows: Nonempty list of same-size matches.
+        hero: Challenger profile name.
+        complete: Whether all planned games are available.
+        trials: Number of family bootstrap samples.
+    Returns:
+        First-place rates, gaps, endings, turn metrics and
+        applicable intervals.
+    """
     n = rows[0]["size"]
     wins, firsts, families = Counter(), [0] * n, defaultdict(list)
     rivals = [0] * n
@@ -119,6 +154,11 @@ def describe(rows, hero, complete, trials):
         gaps = [mean(families[p]) for p in sorted(families)]
 
         def draw():
+            """
+            Resample complete family gaps with replacement.
+            Returns:
+                One mean bootstrap gap.
+            """
             return sum(rng.choices(gaps, k=len(gaps))) / len(gaps)
 
         samples = [draw() for _ in range(trials)]
@@ -152,7 +192,14 @@ def describe(rows, hero, complete, trials):
 
 def read_matches(path):
     """
-    Check each row against its plan, including compressed archives.
+    Check recorded games against the plan and group them for reporting.
+    Args:
+        path: Plain or gzip match file with neighboring plan and metadata.
+    Returns:
+        Grouped games, planned and observed counts and run metadata.
+    Raises:
+        ValueError: Game IDs, schedule fields or turn statistics
+        are inconsistent.
     """
     stem = path.with_suffix("") if path.suffix == ".gz" else path
     planned = [
@@ -183,11 +230,29 @@ def read_matches(path):
 
 def paired(rows, previous, hero, trials):
     """
-    Change in first-place rate for the same challenger seats and the same
-    budget.
+    Compare first-place outcomes for the same challenger seats and compute
+    family-level uncertainty.
+    Args:
+        rows: Current result rows.
+        previous: Reference result rows.
+        hero: Challenger profile present in each matchup.
+        trials: Number of bootstrap samples.
+    Returns:
+        Gained and lost first places, unchanged games, mean change
+        and interval.
+    Raises:
+        ValueError: Starts, budgets or family coverage cannot be paired.
     """
 
     def key(row):
+        """
+        Identify the game setup independently of its result.
+        Args:
+            row: One result row.
+        Returns:
+            Tuple of topology, pattern, seed, players, cap, exploration
+            and budget settings.
+        """
         return (
             row["size"],
             row["pattern"],
@@ -232,6 +297,12 @@ def paired(rows, previous, hero, trials):
 
 
 def main():
+    """
+    Read match and optional reference logs and emit the requested
+    evaluation report.
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)
     parser.add_argument("--hero", default="hard")

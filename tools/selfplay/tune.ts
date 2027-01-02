@@ -1,44 +1,8 @@
 /**
- * Finity — Overnight Weight Tuning
- *
- * Tests every tunable weight, one at a time, most important first. For each
- * weight it plays the current AI against a version with just that weight
- * changed (by default half as strong and twice as strong), using the
- * self-play runner, and writes the results to an easy-to-read report after
- * every comparison. Any change that looks clearly better is then re-tested on
- * a fresh set of patterns before being called confirmed.
- *
- * USAGE (keep the Mac awake with caffeinate):
- *
- *   caffeinate -i npx tsx tools/selfplay/tune.ts
- *
- *   # preview the plan and time estimate without playing anything
- *   npx tsx tools/selfplay/tune.ts --dry-run
- *
- * Re-running the same command resumes: finished comparisons are skipped.
- *
- * OUTPUT (runs/tune/<name>/):
- *   results.md         the report — start here
- *   results.csv        one row per comparison, for a spreadsheet
- *   results.json       everything, machine-readable
- *   comparisons/<nn>-<weight>-x<factor>/
- *                      shard-*.jsonl (per-game results), log.txt, records/
- *                      (a GameRecord for every game, viewable in the History tab)
- *   share-with-tony/   the record folders of the best comparison for each
- *                      metric, with a README
- *
- * OPTIONS
- *   --name N          run name, so separate runs don't mix (default search-v2)
- *   --games N         games per comparison, even (default 40)
- *   --shards N        parallel processes, at most your core count (default 4)
- *   --time MS         thinking time per move (default 1200, medium)
- *   --depth D         search depth cap (default 12, medium)
- *   --max-moves N     move cap per game (default 300)
- *   --seed S          patterns for the screening phase (default 7)
- *   --factors a,b     multipliers to try on each weight (default 0.5,2)
- *   --only a,b        test only these weights (names as in the report)
- *   --skip-confirm    don't re-test winners on fresh patterns
- *   --dry-run         print the plan and time estimate, then stop
+ * @file Screen individual minimax weight changes with sharded matches and prepare comparison reports
+ * and replay examples.
+ * Use a dedicated output directory. Restarting partial comparisons replaces their contents and
+ * regenerates the share directory.
  */
 
 import { spawn } from 'node:child_process';
@@ -96,6 +60,12 @@ interface Settings {
     dryRun: boolean;
 }
 
+/**
+ * Read tuning and output settings from command-line arguments.
+ *
+ * @param argv - Arguments after the script name.
+ * @returns Configuration for the requested sweep.
+ */
 function parseArgs(argv: string[]): Settings {
     const s: Settings = {
         name: 'search-v2', games: 40, shards: 4, timeMs: 1200, depth: 12, maxMoves: 300,
@@ -103,6 +73,11 @@ function parseArgs(argv: string[]): Settings {
     };
     for (let i = 0; i < argv.length; i++) {
         const flag = argv[i];
+        /**
+         * Consume a tuning flag's argument.
+         *
+         * @returns Next command-line value.
+         */
         const next = () => {
             const v = argv[++i];
             if (v === undefined) throw new Error(`${flag} needs a value`);
@@ -143,13 +118,31 @@ interface Comparison {
     seed: number;
 }
 
+/**
+ * Look up a candidate parameter in the current weight table.
+ *
+ * @param d - Parameter descriptor.
+ * @returns Default value or undefined for a retired setting.
+ */
 function defaultOf(d: Dial): number | undefined {
     const table = SEARCH_WEIGHTS as unknown as Record<string, number>;
     return table[d.name];
 }
 
+/**
+ * Limit weight precision for stable comparison labels.
+ *
+ * @param x - Raw trial value.
+ * @returns Number rounded to three decimal places.
+ */
 const round = (x: number) => Math.round(x * 1000) / 1000;
 
+/**
+ * Expand selected weights by the requested factors and track unsupported names.
+ *
+ * @param s - Sweep configuration.
+ * @returns Ordered comparisons and skipped settings.
+ */
 function buildPlan(s: Settings): { plan: Comparison[]; skipped: string[] } {
     const plan: Comparison[] = [];
     const skipped: string[] = [];
@@ -182,6 +175,13 @@ function buildPlan(s: Settings): { plan: Comparison[]; skipped: string[] } {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SELFPLAY = join(HERE, 'selfplay.ts');
 
+/**
+ * Construct otherwise matched minimax player specifications.
+ *
+ * @param s - Common time and depth limits.
+ * @param c - Single parameter change.
+ * @returns Modified A and baseline B argument strings.
+ */
 function specs(s: Settings, c: Comparison): { a: string; b: string } {
     const base = `minimax:timeMs=${s.timeMs},maxDepth=${s.depth}`;
     const label = `${c.dial.name}=${c.value}`;
@@ -191,6 +191,17 @@ function specs(s: Settings, c: Comparison): { a: string; b: string } {
     };
 }
 
+/**
+ * Launch one self-play subprocess and forward game progress.
+ *
+ * @param s - Shared run and game settings.
+ * @param c - Comparison to execute.
+ * @param dir - Directory for shard outputs and logs.
+ * @param i - Zero-based shard number.
+ * @param onGame - Callback for each reported game.
+ * @returns Promise resolving when this shard exits successfully.
+ * @throws Rejects on a spawn failure or nonzero subprocess exit.
+ */
 function runShard(
     s: Settings, c: Comparison, dir: string, i: number, onGame: () => void,
 ): Promise<void> {
@@ -214,6 +225,12 @@ function runShard(
     });
 }
 
+/**
+ * Collect existing shard outputs.
+ *
+ * @param dir - Comparison directory.
+ * @returns Loaded rows or an empty array when absent.
+ */
 function rowsIn(dir: string): GameRow[] {
     if (!existsSync(dir)) return [];
     const files = readdirSync(dir).filter((f) => f.startsWith('shard-') && f.endsWith('.jsonl')).map((f) => join(dir, f));
@@ -252,6 +269,12 @@ interface Result {
     finishedAt: string;
 }
 
+/**
+ * Estimate wins, graded scores, completion rates and game lengths.
+ *
+ * @param rows - Collected match rows.
+ * @returns Comparison metrics and a sign-test-based screening verdict.
+ */
 function measure(rows: GameRow[]) {
     const n = rows.length;
     const aWins = rows.filter((r) => r.winner === 'A').length;
@@ -287,9 +310,32 @@ function measure(rows: GameRow[]) {
 // Reports
 // =============================================================
 
+/**
+ * Format a fractional metric.
+ *
+ * @param x - Value on a unit scale.
+ * @returns Rounded whole percentage.
+ */
 const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+/**
+ * Format a probability, preserving small values in scientific notation.
+ *
+ * @param p - Test probability.
+ * @returns Display string for the report.
+ */
 const p3 = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
 
+/**
+ * Write summary files for the completed portion of the sweep.
+ *
+ * @param root - Run output directory.
+ * @param s - Sweep configuration.
+ * @param results - Available comparisons.
+ * @param planned - Number of planned comparisons.
+ * @param skipped - Parameter names skipped in this build.
+ * @returns No value.
+ */
 function writeReports(root: string, s: Settings, results: Result[], planned: number, skipped: string[]): void {
     writeFileSync(join(root, 'results.json'), JSON.stringify({ settings: s, results }, null, 2));
 
@@ -370,16 +416,29 @@ function writeReports(root: string, s: Settings, results: Result[], planned: num
 }
 
 /**
- * The standout comparison for each metric — only where something actually
- * stands out, so the share folder never fills with arbitrary picks:
- *   score / win margin: only changes that beat the current AI;
- *   completed paths / game length: only when the best clearly differs from
- *   the typical comparison (5 points of completion rate, or 10 moves).
+ * Select comparisons meeting the reporting thresholds for score, wins, completion or length.
+ *
+ * @param results - Completed comparisons.
+ * @returns Labeled results with the supporting metric.
  */
 function bestPerMetric(results: Result[]) {
     const out: Array<{ metric: string; r: Result; detail: string }> = [];
     if (!results.length) return out;
+
+    /**
+     * Find the first comparison under a metric-specific ordering.
+     *
+     * @param cmp - Comparator defining preferred results.
+     * @returns Top item from a sorted copy.
+     */
     const pick = (cmp: (a: Result, b: Result) => number) => [...results].sort(cmp)[0];
+
+    /**
+     * Select the upper middle value of an ordered sample.
+     *
+     * @param xs - Numeric observations.
+     * @returns Upper median, or zero for an empty array.
+     */
     const median = (xs: number[]) => {
         const v = [...xs].sort((a, b) => a - b);
         return v.length ? v[Math.floor(v.length / 2)] : 0;
@@ -405,6 +464,13 @@ function bestPerMetric(results: Result[]) {
     return out;
 }
 
+/**
+ * Replace the generated share directory with records for the selected comparisons.
+ *
+ * @param root - Run root containing the replaceable share-with-tony folder.
+ * @param best - Selected comparisons and labels.
+ * @returns No value.
+ */
 function refreshShareFolder(root: string, best: ReturnType<typeof bestPerMetric>): void {
     const share = join(root, 'share-with-tony');
     rmSync(share, { recursive: true, force: true });
@@ -428,6 +494,15 @@ function refreshShareFolder(root: string, best: ReturnType<typeof bestPerMetric>
 // Main
 // =============================================================
 
+/**
+ * Recreate a comparison directory and launch all its shards.
+ *
+ * @param s - Run settings.
+ * @param root - Run root.
+ * @param c - Parameter value and seed to test.
+ * @param label - Progress display label.
+ * @returns Promise of measurements and output paths for the completed comparison.
+ */
 async function runComparison(s: Settings, root: string, c: Comparison, label: string): Promise<Result> {
     const dir = join(root, 'comparisons', c.id);
     // A half-finished comparison can't be resumed cleanly (shards append), so start it over.
@@ -436,6 +511,12 @@ async function runComparison(s: Settings, root: string, c: Comparison, label: st
 
     const started = Date.now();
     let done = 0;
+
+    /**
+     * Increment and print the game count and elapsed time.
+     *
+     * @returns No value.
+     */
     const tick = () => {
         done++;
         const mins = (Date.now() - started) / 60000;
@@ -455,6 +536,11 @@ async function runComparison(s: Settings, root: string, c: Comparison, label: st
     };
 }
 
+/**
+ * Run or resume the configured sweep and refresh its reports.
+ *
+ * @returns Promise resolving after comparisons and reports finish.
+ */
 async function main(): Promise<void> {
     const s = parseArgs(process.argv.slice(2));
     const root = resolve('runs', 'tune', s.name);

@@ -143,24 +143,16 @@ describe('reachableStations — with arrows on board', () => {
 describe('legalPaths — ring support filtering', () => {
     it('path through station without rings is filtered out', () => {
         let game = make4PlayerGame();
-        // Build a 3-step path: NW → N → NW → ... (revisiting NW)
-        // This would require a ring on NW (intermediate visit)
-        // Place arrows: NW→N (black, slot 19), N→NW (white, slot 19)...
-        // Actually this is complex. Let me test with a simpler scenario.
+        // Use distinct slots. The second arrow must not overwrite the first.
+        game = applyMove(game, placeArrow('b', 'NW', 'N', 19));
+        game = applyMove(game, placeArrow('w', 'N', 'NE', 28));
+        expect(legalPaths(game, 'cyan')).toContainEqual(['NW', 'N']);
+        expect(legalPaths(game, 'cyan')).not.toContainEqual(['NW', 'N', 'NE']);
 
-        // Place black arrow NW→C (first step matches 'b')
-        game = applyMove(game, placeArrow('b', 'NW', 'C', 16));
-        // Place white arrow C→NW (second step matches 'w')
-        game = applyMove(game, placeArrow('w', 'C', 'NW', 16)); // can't use same slot
-
-        // For a path NW→C→NW, C is an intermediate station.
-        // Cyan needs a ring on C to traverse through it.
-        // Without a ring on C, this path should be filtered out by hasEnoughRings.
-        const paths = legalPaths(game, 'cyan');
-        const pathsThroughC = paths.filter(p => p.length >= 3 && p.includes('C'));
-        // Paths of length 1 (just NW) are fine, but longer paths through C need rings
-        // Actually paths of length 2 (NW, C) don't need rings because C is the LAST station
-        // Only intermediate stations (not first, not last) need rings
+        // A fresh state avoids reusing the cached path analysis.
+        const supported = structuredClone(game);
+        setRing(supported, 'N', 0, 'cyan', 's');
+        expect(legalPaths(supported, 'cyan')).toContainEqual(['NW', 'N', 'NE']);
     });
 
     it('short paths (2 stations) never need ring support', () => {

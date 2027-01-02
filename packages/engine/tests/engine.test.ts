@@ -383,12 +383,14 @@ describe('applyMove — blocker removal', () => {
     const blockerSlot = game.board.slots.find(s => s.contains?.type === 'blocker');
     expect(blockerSlot).toBeDefined();
 
+    if (blockerSlot?.contains?.type !== 'blocker') throw new Error('Missing blocker fixture');
+
     const removeMove: MoveAction = {
       type: 'remove',
-      pieceToRemove: blockerSlot!.contains as any,
+      pieceToRemove: blockerSlot.contains,
     };
     const next = applyMove(game, removeMove);
-    expect(next.board.slots[blockerSlot!.id].contains).toBeNull();
+    expect(next.board.slots[blockerSlot.id].contains).toBeNull();
   });
 });
 

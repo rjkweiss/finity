@@ -1,13 +1,9 @@
 """
-Finity RL - load an imitation dataset written by tools/rl/export-imitation.ts.
+Load packed imitation data, split examples by game and verify action masks and
+labels.
 
-    python tools/rl/python/imitation_data.py --check data/imitation/medium-v1
-
-The format is described at the top of export-imitation.ts.
-Observations are rebuilt per batch (the station and slot features are stored
-as bytes, the global features as float32), so a few hundred thousand examples
-fit in memory easily. Validation games are split off whole, so no position
-from a validation game is ever trained on.
+Each directory holds a manifest and aligned binary arrays. Split by complete
+game before sampling minibatches.
 """
 from __future__ import annotations
 
@@ -35,6 +31,10 @@ FILES = {  # name: (dtype, columns per example; None = one value)
 
 @dataclass
 class ImitationData:
+    """
+    Hold aligned feature arrays, masks, labels and source game indices
+    for imitation learning.
+    """
     binary: np.ndarray        # (N, binary_dim) uint8, every value 0 or 1
     globals_: np.ndarray      # (N, global_dim) float32
     mask_bits: np.ndarray     # (N, mask_bytes) uint8
@@ -50,21 +50,51 @@ class ImitationData:
     metas: list = field(default_factory=list)
 
     def __len__(self) -> int:
+        """
+        Count labeled positions.
+        Returns:
+            Number of example rows.
+        """
         return len(self.action)
 
     def obs(self, idx: np.ndarray) -> np.ndarray:
+        """
+        Join binary features with floating-point global inputs.
+        Args:
+            idx: Row indices to read in order.
+        Returns:
+            Float32 observation matrix for the requested examples.
+        """
         return np.concatenate(
             [self.binary[idx].astype(np.float32), self.globals_[idx]],
             axis=1
         )
 
     def masks(self, idx: np.ndarray) -> np.ndarray:
+        """
+        Unpack legal action bits in little-endian order and remove
+        trailing padding.
+        Args:
+            idx: Row indices to read in order.
+        Returns:
+            Boolean matrix of examples by action ID.
+        """
         return np.unpackbits(
             self.mask_bits[idx], axis=1, bitorder="little"
         )[:, : self.action_count].astype(bool)
 
 
 def _read(path: Path, meta: dict) -> dict:
+    """
+    Read each binary field using its declared element width and row count.
+    Args:
+        path: Dataset directory.
+        meta: Decoded dataset metadata.
+    Returns:
+        File names mapped to aligned NumPy arrays.
+    Raises:
+        ValueError: A file has an unexpected element count.
+    """
     n = meta["examples"]
     out = {}
     for name, (dtype, cols) in FILES.items():
@@ -80,7 +110,14 @@ def _read(path: Path, meta: dict) -> dict:
 
 def load(paths) -> ImitationData:
     """
-    Load one or more dataset directories into one dataset.
+    Merge compatible imitation datasets, offsetting game IDs between
+    directories.
+    Args:
+        paths: One or more exported dataset directories.
+    Returns:
+        Single dataset with distinct game indices across inputs.
+    Raises:
+        ValueError: Format, encoding version, sizes or normalization disagree.
     """
     paths = [
         Path(p)
@@ -115,6 +152,13 @@ def load(paths) -> ImitationData:
         offset += meta["games"]
 
     def cat(name):
+        """
+        Join one field across loaded datasets.
+        Args:
+            name: Binary file name identifying the field.
+        Returns:
+            Concatenated array in input order.
+        """
         return np.concatenate([part[name] for part in parts])
 
     return ImitationData(
@@ -136,7 +180,14 @@ def load(paths) -> ImitationData:
 
 def split_by_game(data: ImitationData, val_frac: float, seed: int):
     """
-    (train indices, validation indices), with whole games on each side.
+    Assign whole games to training or validation to keep their
+    positions together.
+    Args:
+        data: Dataset with per-example game IDs.
+        val_frac: Desired fraction of games held out.
+        seed: Random seed for sampling games.
+    Returns:
+        Training and validation row index arrays.
     """
     games = np.unique(data.game)
     rng = np.random.default_rng(seed)
@@ -153,6 +204,15 @@ def split_by_game(data: ImitationData, val_frac: float, seed: int):
 
 
 def batches(idx: np.ndarray, batch_size: int, rng: np.random.Generator):
+    """
+    Shuffle a set of rows once and partition it into batches.
+    Args:
+        idx: Indices to shuffle.
+        batch_size: Maximum rows per batch.
+        rng: NumPy random generator.
+    Yields:
+        A batch of row indices, possibly shorter at the end.
+    """
     order = rng.permutation(idx)
     for start in range(0, len(order), batch_size):
         yield order[start: start + batch_size]
@@ -171,9 +231,22 @@ def write_dataset(
     extra=None,
 ) -> None:
     """
-    Write the same format as export-imitation.ts.
+    Write arrays in the binary format produced by the TypeScript
+    imitation exporter.
 
-    Used by the tests and for synthetic data.
+    Args:
+        path: Output directory.
+        binary: Station and slot indicator matrix.
+        globals_: Floating-point global features.
+        masks: Boolean legal action rows.
+        action: Selected action IDs.
+        outcome: Outcome labels from the learner's perspective.
+        value_weight: Per-example value supervision weights.
+        game: Source game indices.
+        ply: Move numbers within each game.
+        extra: Optional metadata fields.
+    Returns:
+        None.
     """
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
@@ -212,7 +285,13 @@ def write_dataset(
 
 def check(data: ImitationData) -> dict:
     """
-    Invariants every dataset must satisfy; raises on the first that fails.
+    Check indicator values, action legality and outcome labels.
+    Args:
+        data: Loaded dataset to validate.
+    Returns:
+        Example, game and legal-action statistics.
+    Raises:
+        ValueError: An example violates a dataset invariant.
     """
     idx = np.arange(len(data))
     if not np.isin(data.binary, (0, 1)).all():

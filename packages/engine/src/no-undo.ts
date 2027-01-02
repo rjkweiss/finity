@@ -1,22 +1,36 @@
+/**
+ * @file Reject an exact one-turn board undo and the immediate replacement of a removed arrow with
+ * the same color.
+ */
+
 import type { FinityGameState, MoveAction } from './types';
 import { computeZobristHash } from './zobrist';
 
 /**
- * Hash of the BOARD ONLY.
+ * Compute the board key with the turn suppressed
  *
- * computeZobristHash skips the side-to-move key when turnIndex is out of
- * range, so a shallow spread with turnIndex = -1 gives us a board-only hash
- * with no change to zobrist.ts
+ * @param state - Current game position.
+ * @returns Hexadecimal key shared by positions with the same pieces and different active seats.
  */
 export const boardHash = (state: FinityGameState): string => {
     return computeZobristHash({ ...state, turnIndex: -1 });
 }
 
 /**
- * Could `candidate` conceivably be an undo of `last`? Purely a cheap
- * prefilter: it must touch the same slot or the same station.
+ * Screen a pair of actions for overlapping locations.
+ *
+ * @param candidate - Potential reply.
+ * @param last - Previous action.
+ * @returns True when they touch a common slot or station and need a board comparison.
  */
 const couldBeUndo = (candidate: MoveAction, last: MoveAction): boolean => {
+
+    /**
+     * Collect slot IDs touched by one action.
+     *
+     * @param m - Action whose pieces to inspect.
+     * @returns IDs of added or removed slotted pieces, possibly empty or repeated.
+     */
     const slots = (m: MoveAction): number[] => {
         const out: number[] = [];
         const a = m.pieceToAdd;
@@ -27,6 +41,12 @@ const couldBeUndo = (candidate: MoveAction, last: MoveAction): boolean => {
         return out;
     };
 
+    /**
+     * Collect station targets of a ring or base action.
+     *
+     * @param m - Action whose destinations to inspect.
+     * @returns Explicit station and base destination when present.
+     */
     const stations = (m: MoveAction): string[] => {
         const out: string[] = [];
         if (m.station) out.push(m.station);
@@ -47,8 +67,12 @@ const couldBeUndo = (candidate: MoveAction, last: MoveAction): boolean => {
 }
 
 /**
- * Remove any candidate that would restore the board to exactly the
- * position it held before the previous move.
+ * Simulate potentially overlapping replies and exclude exact restorations.
+ *
+ * @param state - Current position with the preceding board key.
+ * @param moves - Candidate replies.
+ * @param applyMoveFn - Transition function taking a position and action to its successor.
+ * @returns Surviving candidates in order. A simulation error leaves the candidate in the list.
  */
 export const filterImmediateUndo = (
     state: FinityGameState,
@@ -76,9 +100,12 @@ export const filterImmediateUndo = (
 }
 
 /**
- * True when placing an arrow of `color` into `slotId` is forbidden
- * because the previous move removed an arrow of that color from
- * that same slot — in EITHER direction.
+ * Check whether the last removal forbids the proposed placement.
+ *
+ * @param state - Current game position.
+ * @param slotId - Proposed slot.
+ * @param arrowColor - Color to place.
+ * @returns True for the same slot and arrow color in either direction.
  */
 export const violatesReplacementRule = (
     state: FinityGameState,
